@@ -26,6 +26,7 @@ import { useDevice } from '../context/DeviceContext';
 export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
   const {
     experiments,
+    dataLoadState,
     trashedExperiments = [],
     duplicateExperiment,
     moveToTrash,
@@ -56,9 +57,9 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
   });
 
   // Calculate quick stats
-  const totalCount = experiments.length;
-  const runningCount = experiments.filter((e) => e.status === 'running').length;
-  const completedCount = experiments.filter((e) => e.status === 'completed').length;
+  const totalCount = dataLoadState === 'ready' ? experiments.length : '—';
+  const runningCount = dataLoadState === 'ready' ? experiments.filter((e) => e.status === 'running').length : '—';
+  const completedCount = dataLoadState === 'ready' ? experiments.filter((e) => e.status === 'completed').length : '—';
 
   // Average yield calculation
   const yields = experiments
@@ -254,7 +255,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
               }`}
             >
-              {experiments.length} dự án chính
+              {dataLoadState === 'ready' ? experiments.length : '…'} dự án chính
             </button>
 
             <button
@@ -376,7 +377,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
       )}
 
       {/* Experiment Cards Grid - Device Adaptive: 1 col on iPhone, 2 cols on iPad, 3 cols on Mac */}
-      {filtered.length > 0 ? (
+      {dataLoadState !== 'ready' && !filtered.length ? <p role="status" className="text-center p-8 text-slate-600">{dataLoadState === 'error' ? 'Chưa tải được danh sách thí nghiệm. Hãy thử tải lại dữ liệu bằng nút phía trên.' : 'Đang tải danh sách thí nghiệm…'}</p> : filtered.length > 0 ? (
         <div
           className={`grid gap-4 sm:gap-5 ${
             isIPhone ? 'grid-cols-1' : isIPad ? 'grid-cols-2' : 'grid-cols-3'

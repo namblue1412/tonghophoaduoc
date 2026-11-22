@@ -167,3 +167,12 @@ Bổ sung trường hợp IndexedDB lỗi: vẫn trả danh sách cloud kèm th�
 Đối chiếu chỉ đọc trên web và Firebase Console xác nhận dữ liệu còn tồn tại. Web dùng tài khoản phòng lab cũ khi Firebase Auth chưa cấu hình; adapter trước đó chỉ nhận auth.currentUser nên bỏ qua phiên đăng nhập này. Bổ sung cầu nối danh tính phiên lab vào bộ đồng bộ, đăng xuất xóa cầu nối; Firebase Auth đã cấu hình luôn có ưu tiên và không nhận phiên lab thay thế.
 
 Với hồ sơ khác email, chỉ hiện gợi ý khi UID thuộc định dạng lab cũ và tên nghiên cứu viên khớp. Người dùng phải xác nhận hồ sơ của mình; liên kết chỉ lưu trong profile trên trình duyệt, không migration/ghi lại bản ghi Firebase khi đọc. Cache giữ dữ liệu nguồn để không giữ quyền hiển thị sau khi bỏ liên kết. Không đưa email, UID thật hoặc dữ liệu nghiên cứu vào fixture/Git. Các kiểm thử giả lập xác nhận không có transaction khi đọc/liên kết, bản gốc nguyên vẹn, tên khác không nhận hồ sơ. Build production/demo và 107 kiểm thử đạt.
+
+
+### 22/11/2026: danh sách bị trống khi chờ kết nối
+
+Kiểm tra chỉ đọc xác nhận bốn bản ghi vẫn tồn tại; tải HTTP trực tiếp toàn bộ khoảng 4,85 MB mất dưới một giây trong lần đo. Đây không phải phép đo phiên Chrome của người dùng; chưa xác định được tab đang chờ socket hay IndexedDB. Không thay đổi bản ghi/rules/Storage.
+
+Sửa hai đường chờ vô hạn: đọc bản nháp trong notify có giới hạn ba giây (không xóa hay sửa bản nháp); kết nối realtime chưa trả snapshot sau năm giây thì thử GET chỉ đọc cùng Firebase, kèm ID token khi dùng Firebase Auth. Snapshot HTTP đến trễ không ghi đè snapshot realtime mới, hủy đăng ký không nhận callback muộn. GET giới hạn mười hai giây; realtime tiếp tục hoạt động. Không thay đổi luồng ghi/xung đột.
+
+Giao diện có trạng thái tải/đã tải/lỗi riêng; chưa tải xong không kết luận không có thí nghiệm, không báo số lượng bằng 0 hay hiển thị trạng thái cloud đã sẵn sàng. Sau hai mươi giây chưa có snapshot thì báo lỗi và cho thử tải lại. Build production/demo cùng 112 kiểm thử đạt; fixture kiểm tra IndexedDB treo, socket treo, phản hồi muộn, khôi phục sau lỗi và không tải HTTP thừa khi realtime hoạt động. Chưa xác minh trực tiếp trên tab Chrome do công cụ điều khiển trình duyệt không khả dụng.

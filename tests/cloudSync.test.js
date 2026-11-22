@@ -137,3 +137,24 @@ test('null or non-experiment nodes do not hide valid cloud records', async () =>
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(seen.map((e) => e.id), ['QA']); stop();
 });
+
+test('a browser draft read that never settles cannot hide cloud results', async () => {
+  const h = harness(); h.records.set('QA', experiment()); let seen, warning;
+  const sync = createCloudSync({ driver: h.driver, drafts: { ...h.drafts, all: () => new Promise(() => {}) }, getUser: () => ({ uid: 'user-a', email: 'a@qa.invalid' }), online: () => false, draftReadTimeoutMs: 5 });
+  const delivered = new Promise((resolve) => {
+    seen = sync.subscribe((rows, mode, details) => { assert.equal(details.cloudLoaded, true); resolve(rows); }, 'user-a', (error) => { warning = error; });
+  });
+  const rows = await delivered;
+  assert.equal(rows.length, 1); assert.match(warning.message, /bản nháp/); assert.equal(h.pending.size, 0); seen();
+});
+
+test('loading remains distinct from empty, times out, and recovers on a late cloud response', async () => {
+  const h = harness(); let next, stop, timeout; const states = [];
+  const driver = { ...h.driver, subscribe(callback) { next = callback; return () => {}; } };
+  const sync = createCloudSync({ driver, drafts: h.drafts, getUser: () => ({ uid: 'user-a' }), online: () => false, loadTimeoutMs: 5 });
+  const failed = new Promise((resolve) => {
+    stop = sync.subscribe((rows, mode, details) => states.push(details.cloudLoaded), 'user-a', (error) => { timeout = error; resolve(); });
+  });
+  await failed; assert.match(timeout.message, /Chưa nhận/); assert.ok(states.every((ready) => !ready));
+  next([experiment()]); await new Promise((resolve) => setTimeout(resolve, 0)); assert.equal(states.at(-1), true); stop();
+});

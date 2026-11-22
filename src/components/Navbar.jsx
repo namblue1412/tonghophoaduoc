@@ -41,6 +41,7 @@ export const Navbar = ({
     exportAllToJson,
     importFromJson,
     syncMode,
+    dataLoadState,
     isSyncing
   } = useExperiment();
 
@@ -265,7 +266,7 @@ export const Navbar = ({
                 <div className="absolute left-0 top-full mt-2 w-72 sm:w-96 bg-white text-slate-800 rounded-2xl shadow-2xl border border-slate-200 py-2 z-50 animate-in fade-in slide-in-from-top-2">
                   <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                      Danh sách thí nghiệm ({experiments.length})
+                      Danh sách thí nghiệm ({dataLoadState === 'ready' ? experiments.length : '…'})
                     </span>
                     <button
                       onClick={() => {
@@ -305,7 +306,7 @@ export const Navbar = ({
                       ))
                     ) : (
                       <div className="py-6 px-4 text-center text-xs text-slate-500">
-                        Chưa có thí nghiệm nào. Nhấn "Tạo mới" để bắt đầu!
+                        {dataLoadState === 'ready' ? 'Chưa có thí nghiệm nào. Nhấn "Tạo mới" để bắt đầu!' : dataLoadState === 'error' ? 'Chưa tải được danh sách. Hãy bấm thử tải lại dữ liệu.' : 'Đang tải danh sách thí nghiệm…'}
                       </div>
                     )}
                   </div>
@@ -381,7 +382,7 @@ export const Navbar = ({
             {isMac && (
               <div
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border ${
-                  syncMode.startsWith('firebase')
+                  syncMode.startsWith('firebase') && dataLoadState === 'ready'
                     ? 'bg-emerald-950/60 border-emerald-600 text-emerald-400'
                     : 'bg-slate-800 border-slate-700 text-slate-300'
                 }`}
@@ -389,7 +390,7 @@ export const Navbar = ({
                 {syncMode.startsWith('firebase') ? (
                   <>
                     <Cloud className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-                    <span>{syncMode === 'firebase-pending' ? 'Chờ đồng bộ' : 'Đám mây'}</span>
+                    <span>{dataLoadState === 'loading' ? 'Đang tải dữ liệu' : dataLoadState === 'error' ? 'Chưa tải được dữ liệu' : syncMode === 'firebase-pending' ? 'Chờ đồng bộ' : 'Đám mây'}</span>
                   </>
                 ) : (
                   <>

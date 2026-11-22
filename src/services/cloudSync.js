@@ -27,15 +27,20 @@ export function normalizeCloudRecord(raw, user) {
 }
 
 // Injected driver and draft store make the complete cloud flow testable without a Firebase connection.
-export function createCloudSync({ driver, drafts, getUser, online = () => navigator.onLine }) {
+export function createCloudSync({ driver, drafts, getUser, online = () => navigator.onLine, draftReadTimeoutMs = 3000, loadTimeoutMs = 20000 }) {
   const listeners = new Set();
   let cloud = [], retrying, sequence = 0;
   const uid = () => { const user = getUser(); if (!user?.uid) throw new Error('Cần đăng nhập Firebase.'); return user; };
   const owned = (record, user) => !record || normalizeCloudRecord(record, user).creatorId === user.uid;
   const notify = async () => {
-    let pending = [], draftError;
-    try { pending = await drafts.all(); }
-    catch (error) { draftError = error; }
+    let pending = [], draftError, timer;
+    try {
+      pending = await Promise.race([
+        Promise.resolve().then(() => drafts.all()),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Trình duyệt chưa trả dữ liệu bản nháp. Không xóa bản nháp; hãy đóng các tab sổ tay khác rồi thử lại.')), draftReadTimeoutMs); })
+      ]);
+    } catch (error) { draftError = error; }
+    finally { clearTimeout(timer); }
     for (const entry of listeners) {
       if (getUser()?.uid !== entry.uid) continue;
       const currentUser = getUser();
@@ -53,7 +58,7 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
         if (!owner) { owner = { id: item.creatorId, email: item.creatorEmail || '', codes: [] }; legacyOwners.push(owner); }
         owner.codes.push(item.code);
       }
-      entry.callback([...map.values()], pending.some((d) => d.creatorId === entry.uid) ? 'firebase-pending' : 'firebase', { legacyOwners });
+      entry.callback([...map.values()], pending.some((d) => d.creatorId === entry.uid) ? 'firebase-pending' : 'firebase', { legacyOwners, cloudLoaded: entry.cloudLoaded });
       if (draftError) entry.onError?.(new Error('Không đọc được bản nháp trên trình duyệt; dữ liệu cloud vẫn được hiển thị. ' + draftError.message));
     }
   };
@@ -109,13 +114,15 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     return retrying;
   }
   function subscribe(callback, userId, onError) {
-    const entry = { callback, uid: userId, onError }; listeners.add(entry);
+    const entry = { callback, uid: userId, onError, cloudLoaded: false }; listeners.add(entry);
+    const timer = setTimeout(() => onError?.(new Error('Chưa nhận được danh sách từ Firebase sau 20 giây. Hãy thử tải lại dữ liệu. Chưa thể kết luận tài khoản không có thí nghiệm.')), loadTimeoutMs);
     const stop = driver.subscribe((records) => {
+      entry.cloudLoaded = true; clearTimeout(timer);
       cloud = records.filter((r) => r && typeof r === 'object' && r.id);
       void notify().catch(onError); void retry().catch(onError);
-    }, onError);
+    }, (error) => { clearTimeout(timer); onError?.(error); });
     void notify().catch(onError);
-    return () => { listeners.delete(entry); stop(); };
+    return () => { clearTimeout(timer); listeners.delete(entry); stop(); };
   }
   async function conflict(id) {
     const user = uid(), raw = await driver.read(id);

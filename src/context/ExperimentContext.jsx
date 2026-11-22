@@ -47,6 +47,9 @@ export const ExperimentProvider = ({ children }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSaved, setLastSaved] = useState(null);
   const [legacyOwners, setLegacyOwners] = useState([]);
+  const [dataLoadState, setDataLoadState] = useState('loading');
+  const [dataLoadError, setDataLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   // Initialize and subscribe directly to Firebase Cloud
   useEffect(() => {
@@ -56,13 +59,20 @@ export const ExperimentProvider = ({ children }) => {
     setSyncError('');
     setLastSaved(null);
     setLegacyOwners([]);
+    setDataLoadState('loading');
+    setDataLoadError('');
     pendingSaveIdsRef.current.clear();
     setIsSyncing(false);
     if (!currentUser?.uid) return;
     const isCloud = isFirebaseConfigured();
     setSyncMode(isCloud ? 'firebase' : 'local');
 
+    let receivedCloud = false, cancelled = false;
     const unsubscribe = loadExperimentsData((loadedData, mode, details) => {
+      if (cancelled) return;
+      if (details?.cloudLoaded !== false) {
+        receivedCloud = true; setDataLoadState('ready'); setDataLoadError('');
+      }
       setLegacyOwners(details?.legacyOwners || []);
       setSyncMode(mode);
       const incoming = (loadedData || []).filter((item) => !isDeletedRecord(item) && item.creatorId === currentUser.uid).map(deriveExperiment);
@@ -87,12 +97,17 @@ export const ExperimentProvider = ({ children }) => {
       );
       allExperimentsRef.current = finalData;
       setAllExperiments(finalData);
-    }, currentUser.uid, (error) => setSyncError(error.message));
+    }, currentUser.uid, (error) => {
+      if (cancelled) return;
+      if (receivedCloud) setSyncError(error.message);
+      else { setDataLoadState('error'); setDataLoadError(error.message); }
+    });
 
     return () => {
+      cancelled = true;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [currentUser?.uid, JSON.stringify(currentUser?.legacyOwnerIds || [])]);
+  }, [currentUser?.uid, JSON.stringify(currentUser?.legacyOwnerIds || []), loadAttempt]);
 
   // Strict Per-User Data Isolation: All experiments belonging to currentUser
   const userExperiments = useMemo(() => {
@@ -592,6 +607,9 @@ export const ExperimentProvider = ({ children }) => {
         trashedExperiments, // Trashed experiments strictly filtered to currentUser
         allExperiments,
         legacyOwners,
+        dataLoadState,
+        dataLoadError,
+        retryDataLoad: () => setLoadAttempt((attempt) => attempt + 1),
         activeExperiment,
         activeExperimentId,
         setActiveExperimentId,

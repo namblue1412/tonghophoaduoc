@@ -1,6 +1,7 @@
 import { createCloudSync, normalizeCloudRecord } from './cloudSync.js';
 import { cloudDrafts } from './cloudDrafts.js';
 import { createSessionIdentity } from './sessionIdentity.js';
+import { subscribeWithReadFallback } from './realtimeReadFallback.js';
 import { initializeApp, getApps } from 'firebase/app';
 import { getDatabase, ref, set, get, onValue, runTransaction } from 'firebase/database';
 import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
@@ -302,7 +303,23 @@ const driver = {
   async readAll() { return Object.values((await get(ref(requireDatabase(), 'experiments'))).val() || {}); },
   subscribe(callback, onError) {
     if (!database) { onError?.(new Error('Firebase chưa được cấu hình.')); return () => {}; }
-    return onValue(ref(database, 'experiments'), (snapshot) => callback(Object.values(snapshot.val() || {})), onError);
+    return subscribeWithReadFallback({
+      subscribe: (next, fail) => onValue(ref(database, 'experiments'), (snapshot) => next(Object.values(snapshot.val() || {})), fail),
+      read: async () => {
+        const url = new URL('experiments.json', firebaseConfig.databaseURL.replace(/\/?$/, '/'));
+        if (isAuthAvailable()) {
+          if (!auth.currentUser) throw new Error('Phiên đăng nhập đã kết thúc.');
+          url.searchParams.set('auth', await auth.currentUser.getIdToken());
+        }
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
+        try {
+          const response = await fetch(url, { method: 'GET', credentials: 'omit', cache: 'no-store', signal: controller.signal });
+          if (!response.ok) throw new Error(`Không đọc được Firebase (HTTP ${response.status}).`);
+          return Object.values(await response.json() || {});
+        } finally { clearTimeout(timeout); }
+      }, callback, onError
+    });
   },
   async transaction(id, updater) {
     const location = ref(requireDatabase(), 'experiments/' + id);
