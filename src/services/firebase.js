@@ -471,9 +471,28 @@ const driver = {
     }
   }
 };
+const TAB_CLIENT_ID = (() => {
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      let id = sessionStorage.getItem('medchem_tab_client_id');
+      if (!id) {
+        id = `tab_${crypto.randomUUID()}`;
+        sessionStorage.setItem('medchem_tab_client_id', id);
+      }
+      return id;
+    } catch {}
+  }
+  return `mem_${crypto.randomUUID()}`;
+})();
 const identity = createSessionIdentity({ authConfigured: isAuthAvailable, authUser: () => auth?.currentUser });
 export const setBackendSessionUser = (user) => identity.setLabUser(user);
-const cloudSync = createCloudSync({ driver, drafts: cloudDrafts, getUser: () => identity.current() });
+const cloudSync = createCloudSync({
+  driver,
+  drafts: cloudDrafts,
+  getUser: () => identity.current(),
+  clientId: TAB_CLIENT_ID,
+  saveDebounceMs: 180
+});
 export const saveExperimentData = (experiment, options) => cloudSync.save(experiment, options);
 export const loadExperimentsData = (callback, uid, onError) => cloudSync.subscribe(callback, uid, onError);
 export const deleteExperimentData = (id) => cloudSync.purge([id]);

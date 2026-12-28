@@ -271,3 +271,137 @@ test('editing a legacy-linked experiment on Web preserves legacy creatorId so Ph
   assert.equal(h.records.get('QA').title, 'Updated on Web');
   assert.equal(h.records.get('QA').creatorId, 'stu_phone_old');
 });
+
+function firebaseRtdbRoundtrip(val) {
+  if (val === null || val === undefined) return null;
+  if (Array.isArray(val)) {
+    const mapped = val.map(firebaseRtdbRoundtrip).filter((x) => x !== null);
+    return mapped.length ? mapped : null;
+  }
+  if (typeof val === 'object') {
+    const out = {};
+    for (const k of Object.keys(val).sort()) {
+      const child = firebaseRtdbRoundtrip(val[k]);
+      if (child !== null) out[k] = child;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+  return val;
+}
+
+test('single-device typing and backspacing across tables never false-conflicts under Firebase RTDB key sorting and null/empty-array stripping', async () => {
+  const db = new Map(), pending = new Map();
+  const user = { uid: 'u1', email: 'u1@test.com' };
+  const driver = {
+    async transaction(id, updater) {
+      const current = structuredClone(db.get(id) ?? null);
+      const next = updater(current);
+      const stored = firebaseRtdbRoundtrip(next);
+      db.set(id, stored);
+      return structuredClone(stored);
+    },
+    async read(id) { return structuredClone(db.get(id) ?? null); },
+    async readAll() { return structuredClone([...db.values()]); },
+    subscribe(cb) { cb([...db.values()]); return () => {}; }
+  };
+  const drafts = {
+    all: async () => structuredClone([...pending.values()]),
+    put: async (d) => { pending.set(d.id, structuredClone(d)); },
+    delete: async (id) => { pending.delete(id); }
+  };
+  const sync = createCloudSync({ driver, drafts, getUser: () => user, online: () => true, saveDebounceMs: 10 });
+
+  const { deriveExperiment, changedFields } = await import('../src/domain/experiment.js');
+  let state = deriveExperiment({
+    id: 'EXP-RTDB',
+    code: 'SYN-RTDB',
+    title: 'Phản ứng Pechmann',
+    creatorId: 'u1',
+    creatorEmail: 'u1@test.com',
+    units: { mass: 'g', mole: 'mol' },
+    stoichiometry: [
+      { id: 'r1', type: 'starting_material', name: 'Resorcinol', mw: '110.11', purity: '99', actualMass: '1.25', isLimiting: true, notes: '' },
+      { id: 'r2', type: 'reagent', name: 'Ethyl acetoacetate', mw: '130.14', purity: '98', actualMass: '1.50', isLimiting: false, notes: '' }
+    ],
+    tlcTimeline: [{ id: 'p1', images: { uv254: 'data:image/png;base64,AA==', uv365: null, reagent: null }, spots: [] }],
+    workup: { crudeTubes: [{ id: 'ct1', label: 'Ống 1', tareMass: '10.0000', grossMass: '11.2500' }] },
+    columnAndYield: {
+      fractions: [{ number: 1, spotPattern: 'product', group: null }],
+      fractionGroups: [],
+      fractionTlcPlates: [],
+      eppendorfYield: { tubes: [{ id: 't1', label: 'Ống 1', tag: 'spc', tareMass: '1.0000', grossMass: '1.5000' }], fractionTlcImages: [] }
+    }
+  });
+
+  const created = await sync.save(state);
+  assert.equal(created.success, true);
+
+  // Simulate backspacing ("gỡ") actualMass character by character: "1.25" -> "1.2" -> "1." -> "1" -> "" -> "0.85"
+  for (const val of ['1.2', '1.', '1', '', '0', '0.', '0.8', '0.85']) {
+    const nextStoich = state.stoichiometry.map((r, idx) => (idx === 0 ? { ...r, actualMass: val } : r));
+    const nextState = deriveExperiment({ ...state, stoichiometry: nextStoich, revision: (state.revision || 0) + 1 });
+    const patch = changedFields(state, nextState);
+    const res = await sync.save(nextState, { base: state, patch });
+    assert.equal(res.success, true, `Failed on actualMass="${val}": ${res.error?.message}`);
+    state = nextState;
+  }
+
+  // Simulate removing ("gỡ") TLC image and deleting last TLC plate
+  const noImgState = deriveExperiment({
+    ...state,
+    tlcTimeline: [{ ...state.tlcTimeline[0], images: { uv254: null, uv365: null, reagent: null } }],
+    revision: (state.revision || 0) + 1
+  });
+  const resImg = await sync.save(noImgState, { base: state, patch: changedFields(state, noImgState) });
+  assert.equal(resImg.success, true);
+  state = noImgState;
+
+  const emptyTlcState = deriveExperiment({ ...state, tlcTimeline: [], revision: (state.revision || 0) + 1 });
+  const resEmptyTlc = await sync.save(emptyTlcState, { base: state, patch: changedFields(state, emptyTlcState) });
+  assert.equal(resEmptyTlc.success, true);
+
+  assert.equal(pending.size, 0);
+  assert.equal(db.get('EXP-RTDB').stoichiometry[0].actualMass, '0.85');
+  assert.equal(db.get('EXP-RTDB').tlcTimeline, undefined);
+});
+
+test('same tab clientId never triggers a self-conflict while a different device clientId still detects real same-field conflict', async () => {
+  const db = new Map(), pendingA = new Map(), pendingB = new Map();
+  const user = { uid: 'user-a', email: 'a@qa.invalid' };
+  const driver = {
+    async transaction(id, updater) {
+      const next = updater(structuredClone(db.get(id) ?? null));
+      const stored = firebaseRtdbRoundtrip(next);
+      db.set(id, stored);
+      return structuredClone(stored);
+    },
+    async read(id) { return structuredClone(db.get(id) ?? null); },
+    async readAll() { return structuredClone([...db.values()]); },
+    subscribe(cb) { cb([...db.values()]); return () => {}; }
+  };
+  const makeDrafts = (map) => ({
+    all: async () => structuredClone([...map.values()]),
+    put: async (d) => { map.set(d.id, structuredClone(d)); },
+    delete: async (id) => { map.delete(id); }
+  });
+  const webTab = createCloudSync({ driver, drafts: makeDrafts(pendingA), getUser: () => user, online: () => true, clientId: 'tab_web' });
+  const phoneTab = createCloudSync({ driver, drafts: makeDrafts(pendingB), getUser: () => user, online: () => true, clientId: 'tab_phone' });
+
+  const { data: v0 } = await webTab.save(experiment());
+  await webTab.save({ ...v0, title: 'Web edit 1' }, { base: v0, patch: { title: 'Web edit 1' } });
+  // Even if Web sends another edit referencing an older base v0 while Web itself was the last writer, zero self-conflict occurs:
+  const selfEdit = await webTab.save({ ...v0, title: 'Web edit 2' }, { base: v0, patch: { title: 'Web edit 2' } });
+  assert.equal(selfEdit.success, true);
+  assert.equal(db.get('QA').title, 'Web edit 2');
+
+  // Phone with stale base v0 editing a DIFFERENT field (`labRoom`) merges cleanly without conflict:
+  const phoneDifferentField = await phoneTab.save({ ...v0, labRoom: 'Phone Lab' }, { base: v0, patch: { labRoom: 'Phone Lab' } });
+  assert.equal(phoneDifferentField.success, true);
+  assert.equal(db.get('QA').title, 'Web edit 2');
+  assert.equal(db.get('QA').labRoom, 'Phone Lab');
+
+  // Phone with stale base v0 editing the EXACT SAME field (`title`) as Web detects the real two-device conflict:
+  const phoneSameField = await phoneTab.save({ ...v0, title: 'Phone conflicting title' }, { base: v0, patch: { title: 'Phone conflicting title' } });
+  assert.equal(phoneSameField.success, false);
+  assert.equal(pendingB.size, 1);
+});

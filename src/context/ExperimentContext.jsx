@@ -205,8 +205,7 @@ export const ExperimentProvider = ({ children }) => {
       setSyncError('Không được chỉnh sửa bản trong thùng rác hoặc của người khác.');
       return { success: false };
     }
-    const renderedBase = allExperiments.find((e) => e.id === id) || target;
-    const patch = changedFields(renderedBase, { ...renderedBase, ...updatedFields }) || {};
+    const patch = changedFields(target, { ...target, ...updatedFields }) || {};
     if (Object.keys(patch).length === 0) {
       endSave(id);
       if (target.demoPending || target.demoConflict) return await syncNow();

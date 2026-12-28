@@ -55,16 +55,45 @@ export function deriveExperiment(exp) {
   };
 }
 
+const TRANSIENT_SYNC_KEYS = new Set(['demoPending', 'demoConflict']);
+
+// Canonical JSON representation independent of object key order and empty/null stripping
+// (matches how realtime cloud JSON stores objects and arrays after round-trip).
+export function canonicalValue(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === 'boolean' || typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    const items = value.map(canonicalValue).filter((item) => item !== null);
+    return items.length > 0 ? items : null;
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      if (TRANSIENT_SYNC_KEYS.has(key)) continue;
+      const child = canonicalValue(value[key]);
+      if (child !== null) out[key] = child;
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+  return null;
+}
+export const canonicalString = (value) => JSON.stringify(canonicalValue(value));
+export const canonicalEqual = (a, b) => canonicalString(a) === canonicalString(b);
+
 // Recursive patch preserves edits to different fields and nested modules. Arrays remain atomic.
 export function changedFields(before, after) {
-  if (JSON.stringify(before) === JSON.stringify(after)) return undefined;
+  if (canonicalEqual(before, after)) return undefined;
   if (before && after && !Array.isArray(before) && !Array.isArray(after) && typeof before === 'object' && typeof after === 'object') {
     const patch = {};
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       const value = changedFields(before[key], after[key]);
       if (value !== undefined) patch[key] = value;
     }
-    return patch;
+    return Object.keys(patch).length > 0 ? patch : undefined;
   }
   return after === undefined ? null : structuredClone(after);
 }

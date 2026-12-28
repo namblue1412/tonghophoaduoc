@@ -1,4 +1,4 @@
-import { changedFields, deriveExperiment, mergePatch, asArray } from '../domain/experiment.js';
+import { changedFields, deriveExperiment, mergePatch, asArray, canonicalValue, canonicalString, canonicalEqual } from '../domain/experiment.js';
 
 const clean = (value) => JSON.parse(JSON.stringify(value, (key, child) => ['demoPending', 'demoConflict'].includes(key) ? undefined : child));
 const isTransientNetworkError = (error) =>
@@ -8,7 +8,20 @@ const isTransientNetworkError = (error) =>
 export function assertCompatible(base, current, patch, path = '') {
   for (const [key, value] of Object.entries(patch || {})) {
     if (value && typeof value === 'object' && !Array.isArray(value)) assertCompatible(base?.[key], current?.[key], value, `${path}${key}.`);
-    else if (JSON.stringify(base?.[key]) !== JSON.stringify(current?.[key]) && JSON.stringify(value) !== JSON.stringify(current?.[key])) throw new Error(`Xung đột tại ${path}${key}. Bản nháp được giữ trên máy.`);
+    else if (!canonicalEqual(base?.[key], current?.[key]) && !canonicalEqual(value, current?.[key])) throw new Error(`Xung đột tại ${path}${key}. Bản nháp được giữ trên máy.`);
+  }
+}
+function assertPatchCompatible(base, current, patch, expectedAfter, path = '') {
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      assertPatchCompatible(base?.[key], current?.[key], value, expectedAfter?.[key], `${path}${key}.`);
+    } else if (
+      !canonicalEqual(base?.[key], current?.[key]) &&
+      !canonicalEqual(value, current?.[key]) &&
+      !(expectedAfter && canonicalEqual(expectedAfter?.[key], current?.[key]))
+    ) {
+      throw new Error(`Xung đột tại ${path}${key}. Bản nháp được giữ trên máy.`);
+    }
   }
 }
 export function normalizeCloudRecord(raw, user) {
@@ -31,7 +44,7 @@ export function normalizeCloudRecord(raw, user) {
 }
 
 // Injected driver and draft store make the complete cloud flow testable without a Firebase connection.
-export function createCloudSync({ driver, drafts, getUser, online = () => navigator.onLine, draftReadTimeoutMs = 3000, loadTimeoutMs = 20000 }) {
+export function createCloudSync({ driver, drafts, getUser, online = () => navigator.onLine, draftReadTimeoutMs = 3000, loadTimeoutMs = 20000, clientId = null, saveDebounceMs = 0 }) {
   const listeners = new Set();
   const queues = new Map();
   const draining = new Set();
@@ -94,22 +107,39 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     const user = uid(); if (draft.creatorId !== user.uid) throw new Error('Tài khoản đã đổi.');
     const result = await driver.transaction(draft.experimentId, (raw) => {
       if (!owned(raw, user)) throw new Error('Không có quyền sửa thí nghiệm.');
-      const current = raw && normalizeCloudRecord(raw, user);
+      const current = raw && normalizeCloudRecord(canonicalValue(raw) || raw, user);
       if (raw?.lastMutationId === draft.id) return raw;
       if (current?._deleted || (!current && draft.base)) throw new Error('Bản đã xóa; không ghi lại dữ liệu cũ.');
       if (current?.inTrash && !['trash', 'restore'].includes(draft.kind)) throw new Error('Thí nghiệm đã vào thùng rác.');
       if (current && !draft.base) throw new Error('ID thí nghiệm đã tồn tại.');
-      if (current) assertCompatible(draft.base, current, draft.patch);
+      const switchedClient = Boolean(clientId && raw?.lastClientId && raw.lastClientId !== clientId);
+      const nextSwitchCount = (raw?.clientSwitchCount || 0) + (switchedClient ? 1 : 0);
+      const sameClientWriter = Boolean(
+        clientId &&
+        raw?.lastClientId === clientId &&
+        draft.base?.lastClientId === clientId &&
+        (raw?.clientSwitchCount || 0) === (draft.base?.clientSwitchCount || 0)
+      );
+      if (current && !sameClientWriter) {
+        const normBase = draft.base ? normalizeCloudRecord(canonicalValue(draft.base) || draft.base, user) : null;
+        const normExpected = draft.base ? normalizeCloudRecord(canonicalValue(deriveExperiment(mergePatch(normBase || current, draft.patch))) || draft.experiment, user) : null;
+        assertPatchCompatible(normBase, current, draft.patch, normExpected);
+      }
       const preserveLegacyOwner = Boolean(raw && user?.isLocal && user.legacyOwnerIds?.includes(raw.creatorId));
-      return clean(deriveExperiment({
-        ...(current ? mergePatch(current, draft.patch) : draft.experiment),
-        id: draft.experimentId,
-        creatorId: preserveLegacyOwner ? raw.creatorId : user.uid,
-        creatorEmail: preserveLegacyOwner ? (raw.creatorEmail || user.email) : user.email,
+      return clean({
+        ...deriveExperiment({
+          ...(current ? mergePatch(current, draft.patch) : draft.experiment),
+          id: draft.experimentId,
+          creatorId: preserveLegacyOwner ? raw.creatorId : user.uid,
+          creatorEmail: preserveLegacyOwner ? (raw.creatorEmail || user.email) : user.email,
+          lastMutationId: draft.id,
+          ...(clientId ? { lastClientId: clientId, clientSwitchCount: nextSwitchCount } : {}),
+          revision: (current?.revision || 0) + 1,
+          updatedAt: new Date().toISOString()
+        }),
         lastMutationId: draft.id,
-        revision: (current?.revision || 0) + 1,
-        updatedAt: new Date().toISOString()
-      }));
+        ...(clientId ? { lastClientId: clientId, clientSwitchCount: nextSwitchCount } : {})
+      });
     });
     upsertCloud(result);
     await drafts.delete(draft.id);
@@ -121,6 +151,14 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     try {
       const queue = queues.get(experimentId);
       while (queue && queue.length > 0) {
+        if (saveDebounceMs > 0 && queue[0]?.draft.kind === 'edit' && online()) {
+          const startedWait = Date.now();
+          while (online() && Date.now() - startedWait < 800) {
+            const lenBefore = queue.length;
+            await new Promise((r) => setTimeout(r, saveDebounceMs));
+            if (queue.length === lenBefore) break;
+          }
+        }
         const batch = [queue.shift()];
         if (batch[0].draft.kind === 'edit' && batch[0].draft.base) {
           while (
@@ -200,7 +238,7 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
       if (experiment.creatorId !== user.uid || (options.user && options.user.uid !== user.uid)) throw new Error('Không có quyền ghi thí nghiệm.');
       const base = options.base ? clean(options.base) : null;
       const patch = clean(options.patch || (base ? changedFields(base, experiment) : {}) || {});
-      for (const key of ['revision', 'updatedAt', 'auditTrail', 'creatorId', 'creatorEmail', 'lastMutationId']) delete patch[key];
+      for (const key of ['revision', 'updatedAt', 'auditTrail', 'creatorId', 'creatorEmail', 'lastMutationId', 'lastClientId', 'clientSwitchCount']) delete patch[key];
       draft = { id: crypto.randomUUID(), experimentId: experiment.id, creatorId: user.uid, experiment: clean(deriveExperiment(experiment)), base, patch, kind: options.kind || 'edit', sequence: Date.now() * 1000 + sequence++ % 1000 };
       await drafts.put(draft);
       if (!online()) { await notify(); return { success: true, pending: true, mode: 'firebase-pending', data: draft.experiment }; }
@@ -263,7 +301,7 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     if (!owned(raw, user)) throw new Error('Không có quyền đọc bản này.');
     const own = (await drafts.all()).filter((d) => d.creatorId === user.uid && d.experimentId === id).sort((a, b) => a.sequence - b.sequence);
     if (!own.length) throw new Error('Không còn bản nháp xung đột.');
-    return { experimentId: id, uid: user.uid, cloud: raw ? normalizeCloudRecord(raw, user) : null, local: own.at(-1).experiment, draftIds: own.map((d) => d.id), fingerprint: JSON.stringify(raw), purged: !!raw?._deleted };
+    return { experimentId: id, uid: user.uid, cloud: raw ? normalizeCloudRecord(raw, user) : null, local: own.at(-1).experiment, draftIds: own.map((d) => d.id), fingerprint: canonicalString(raw), purged: !!raw?._deleted };
   }
   async function resolve(snapshot, choice) {
     const user = uid();
@@ -273,16 +311,20 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     if (choice === 'local') {
       const updated = await driver.transaction(snapshot.experimentId, (raw) => {
         if (!owned(raw, user) || !raw || raw._deleted || raw.inTrash) throw new Error('Không ghi đè bản đã xóa hoặc không thuộc tài khoản.');
-        if (JSON.stringify(raw) !== snapshot.fingerprint) throw new Error('Cloud đã thay đổi; chọn lại sau khi xem bản mới.');
+        if (canonicalString(raw) !== snapshot.fingerprint) throw new Error('Cloud đã thay đổi; chọn lại sau khi xem bản mới.');
         const preserveLegacyOwner = Boolean(raw && user?.isLocal && user.legacyOwnerIds?.includes(raw.creatorId));
-        return clean(deriveExperiment({
-          ...snapshot.local,
-          id: raw.id,
-          creatorId: preserveLegacyOwner ? raw.creatorId : user.uid,
-          creatorEmail: preserveLegacyOwner ? (raw.creatorEmail || user.email) : user.email,
-          revision: (raw.revision || 0) + 1,
-          updatedAt: new Date().toISOString()
-        }));
+        return clean({
+          ...deriveExperiment({
+            ...snapshot.local,
+            id: raw.id,
+            creatorId: preserveLegacyOwner ? raw.creatorId : user.uid,
+            creatorEmail: preserveLegacyOwner ? (raw.creatorEmail || user.email) : user.email,
+            ...(clientId ? { lastClientId: clientId } : {}),
+            revision: (raw.revision || 0) + 1,
+            updatedAt: new Date().toISOString()
+          }),
+          ...(clientId ? { lastClientId: clientId } : {})
+        });
       });
       upsertCloud(updated);
     }

@@ -1,4 +1,4 @@
-import { changedFields, deriveExperiment, mergePatch } from '../domain/experiment.js';
+import { changedFields, deriveExperiment, mergePatch, canonicalEqual } from '../domain/experiment.js';
 import { initializeDemoAccounts, signInDemoAccount, signUpDemoAccount, readDemoSession, signOutDemoAccount } from './demoAuth.js';
 
 // Intentionally no Firebase import, URL, credential, or network operation.
@@ -56,7 +56,7 @@ async function writeDraft(draft) {
 function assertNoConflict(base, current, patch, path = '') {
   for (const [key, value] of Object.entries(patch || {})) {
     if (value && typeof value === 'object' && !Array.isArray(value)) assertNoConflict(base?.[key], current?.[key], value, `${path}${key}.`);
-    else if (JSON.stringify(base?.[key]) !== JSON.stringify(current?.[key]) && JSON.stringify(value) !== JSON.stringify(current?.[key])) throw new Error(`Xung đột tại ${path}${key}. Bản nháp được giữ lại; tải lại dữ liệu rồi đối chiếu.`);
+    else if (!canonicalEqual(base?.[key], current?.[key]) && !canonicalEqual(value, current?.[key])) throw new Error(`Xung đột tại ${path}${key}. Bản nháp được giữ lại; tải lại dữ liệu rồi đối chiếu.`);
   }
 }
 async function commitDraft(draft, user) {
