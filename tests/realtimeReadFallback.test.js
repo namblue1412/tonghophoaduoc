@@ -33,3 +33,20 @@ test('working realtime does not make an extra HTTP read', async () => {
   });
   await new Promise((resolve) => setTimeout(resolve, 10)); assert.equal(reads, 0); stop();
 });
+test('stalled mobile socket keeps polling new Web updates and supports immediate manual refresh', async () => {
+  let step = 0;
+  const seen = [];
+  const stop = subscribeWithReadFallback({
+    subscribe() { return () => {}; },
+    read: async () => [`v${++step}`],
+    callback: (rows) => seen.push(rows),
+    delayMs: 5,
+    pollMs: 12,
+    listenResumeEvents: false
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(seen.length >= 2, 'should poll subsequent updates when WebSocket never connects');
+  await stop.refresh();
+  assert.equal(seen.at(-1)[0], `v${step}`);
+  stop();
+});

@@ -339,5 +339,6 @@ export const firebaseSignOut = async () => {
 export const hashPassword = async () => { throw new Error('Không sử dụng mật khẩu trong demo.'); };
 export const saveLabAccount = async () => { throw new Error('Demo không lưu tài khoản thật.'); };
 export const findLabAccount = async () => null;
+export const syncNowCloudData = async () => { await retryDemoDrafts(); refreshDemoData(); };
 
 export const prepareTlcDownloadImages = async (images) => images;

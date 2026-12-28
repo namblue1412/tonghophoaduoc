@@ -42,7 +42,10 @@ export const Navbar = ({
     importFromJson,
     syncMode,
     dataLoadState,
-    isSyncing
+    isSyncing,
+    lastSaved,
+    syncError,
+    syncNow
   } = useExperiment();
 
   const { currentUser, logout } = useAuth();
@@ -378,29 +381,47 @@ export const Navbar = ({
               )}
             </div>
 
-            {/* Dual Mode Sync Indicator (Mac only to keep iPad/iPhone clean) */}
-            {isMac && (
-              <div
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border ${
-                  syncMode.startsWith('firebase') && dataLoadState === 'ready'
-                    ? 'bg-emerald-950/60 border-emerald-600 text-emerald-400'
-                    : 'bg-slate-800 border-slate-700 text-slate-300'
-                }`}
-              >
-                {syncMode.startsWith('firebase') ? (
-                  <>
-                    <Cloud className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-                    <span>{dataLoadState === 'loading' ? 'Đang tải dữ liệu' : dataLoadState === 'error' ? 'Chưa tải được dữ liệu' : syncMode === 'firebase-pending' ? 'Chờ đồng bộ' : 'Đám mây'}</span>
-                  </>
-                ) : (
-                  <>
-                    <HardDrive className="w-3.5 h-3.5 text-teal-400" />
-                    <span>Lưu trên máy</span>
-                  </>
-                )}
-                {isSyncing && <RefreshCw className="w-3 h-3 animate-spin text-slate-400 ml-1" />}
-              </div>
-            )}
+            {/* Cloud Sync Status & 1-Tap Manual Sync Button (All Devices: iPhone, iPad, Mac) */}
+            <button
+              type="button"
+              onClick={() => void syncNow?.()}
+              disabled={isSyncing}
+              title={
+                lastSaved
+                  ? `Đã đồng bộ lúc ${lastSaved.toLocaleTimeString('vi-VN')} · Chạm để đồng bộ ngay`
+                  : 'Chạm để đồng bộ dữ liệu mới nhất từ đám mây'
+              }
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl sm:rounded-full text-[11px] sm:text-xs font-semibold border min-h-[38px] sm:min-h-[40px] cursor-pointer transition-colors ${
+                syncError || dataLoadState === 'error'
+                  ? 'bg-rose-950/70 border-rose-500 text-rose-300 hover:bg-rose-900/70'
+                  : syncMode === 'firebase-pending'
+                  ? 'bg-amber-950/70 border-amber-500 text-amber-300 hover:bg-amber-900/70'
+                  : syncMode.startsWith('firebase') && dataLoadState === 'ready'
+                  ? 'bg-emerald-950/60 border-emerald-600 text-emerald-400 hover:bg-emerald-900/60'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {syncMode.startsWith('firebase') ? (
+                <>
+                  <Cloud className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span className={isIPhone && syncMode === 'firebase' && dataLoadState === 'ready' && !syncError ? 'hidden' : 'inline'}>
+                    {dataLoadState === 'loading'
+                      ? (isIPhone ? 'Đang tải' : 'Đang tải dữ liệu')
+                      : dataLoadState === 'error' || syncError
+                      ? (isIPhone ? 'Lỗi ĐB' : 'Lỗi đồng bộ')
+                      : syncMode === 'firebase-pending'
+                      ? (isIPhone ? 'Chờ lưu' : 'Chờ đồng bộ')
+                      : 'Đám mây'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <HardDrive className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
+                  {!isIPhone && <span>Lưu trên máy</span>}
+                </>
+              )}
+              <RefreshCw className={`w-3 h-3 flex-shrink-0 ${isSyncing ? 'animate-spin text-teal-300' : 'opacity-80'}`} />
+            </button>
 
             {/* Primary Action: Tạo thí nghiệm mới */}
             <button

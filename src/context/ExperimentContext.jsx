@@ -10,6 +10,8 @@ import {
   uploadImage,
   importDemoExperiments,
   refreshDemoData,
+  retryDemoDrafts,
+  syncNowCloudData,
   isDeletedRecord
 } from '../services/firebase';
 import { changedFields, deriveExperiment, mergePatch } from '../domain/experiment.js';
@@ -146,9 +148,48 @@ export const ExperimentProvider = ({ children }) => {
     userExperiments.find((e) => e.id === activeExperimentId) ||
     (experiments.length > 0 ? experiments[0] : null);
 
+  // Explicit bi-directional cloud sync: push pending drafts & pull latest cloud records
+  const syncNow = async () => {
+    if (!currentUser?.uid) return { success: false };
+    setIsSyncing(true);
+    setSyncError('');
+    try {
+      await syncNowCloudData();
+      const stillConflicted = (allExperimentsRef.current || []).find((e) => e.demoConflict);
+      const stillPending = (allExperimentsRef.current || []).some((e) => e.demoPending);
+      if (stillConflicted) {
+        setSyncError(stillConflicted.demoConflict);
+        return { success: false, error: new Error(stillConflicted.demoConflict) };
+      }
+      if (!stillPending) setLastSaved(new Date());
+      return { success: true, pending: stillPending };
+    } catch (err) {
+      setSyncError(err.message || 'Không đồng bộ được với đám mây.');
+      return { success: false, error: err };
+    } finally {
+      setIsSyncing(pendingSaveIdsRef.current.size > 0);
+    }
+  };
+
+  // Automatically flush pending drafts when tab returns to foreground
+  useEffect(() => {
+    if (!currentUser?.uid || typeof document === 'undefined') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void retryDemoDrafts().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [currentUser?.uid]);
+
   // Save/Update experiment continuously on user interaction directly to Firebase Cloud
   const updateExperiment = async (id, updatedFields) => {
     if (!id) return;
+    const hasFieldUpdates = updatedFields && Object.keys(updatedFields).length > 0;
+    if (!hasFieldUpdates) {
+      return await syncNow();
+    }
     setIsSyncing(true);
     beginSave(id);
 
@@ -166,6 +207,11 @@ export const ExperimentProvider = ({ children }) => {
     }
     const renderedBase = allExperiments.find((e) => e.id === id) || target;
     const patch = changedFields(renderedBase, { ...renderedBase, ...updatedFields }) || {};
+    if (Object.keys(patch).length === 0) {
+      endSave(id);
+      if (target.demoPending || target.demoConflict) return await syncNow();
+      return { success: true, mode: syncMode, data: target };
+    }
     const merged = deriveExperiment({
       ...mergePatch(target, patch),
       revision: (target.revision || 0) + 1,
@@ -625,6 +671,7 @@ export const ExperimentProvider = ({ children }) => {
         importFromJson,
         syncError,
         clearSyncError: () => setSyncError(''),
+        syncNow,
         syncMode,
         isSyncing,
         lastSaved,

@@ -158,3 +158,116 @@ test('loading remains distinct from empty, times out, and recovers on a late clo
   await failed; assert.match(timeout.message, /Chưa nhận/); assert.ok(states.every((ready) => !ready));
   next([experiment()]); await new Promise((resolve) => setTimeout(resolve, 0)); assert.equal(states.at(-1), true); stop();
 });
+
+test('rapid concurrent keystrokes on Web serialize and coalesce without false self-conflict', async () => {
+  const records = new Map(), pending = new Map();
+  const user = { uid: 'user-a', email: 'a@qa.invalid' };
+  let txCount = 0;
+  const driver = {
+    async transaction(id, update) {
+      txCount++;
+      const before = structuredClone(records.get(id) || null);
+      await new Promise((r) => setTimeout(r, 15));
+      const next = update(structuredClone(records.get(id) || before));
+      records.set(id, next);
+      return structuredClone(next);
+    },
+    async read(id) { return structuredClone(records.get(id) || null); },
+    async readAll() { return structuredClone([...records.values()]); },
+    subscribe(cb) { cb([...records.values()]); return () => {}; }
+  };
+  const drafts = {
+    all: async () => structuredClone([...pending.values()]),
+    put: async (d) => { pending.set(d.id, structuredClone(d)); },
+    delete: async (id) => { pending.delete(id); }
+  };
+  const sync = createCloudSync({ driver, drafts, getUser: () => user, online: () => true });
+  const { data: v0 } = await sync.save(experiment());
+  const v1 = { ...v0, title: 'A' };
+  const v2 = { ...v1, title: 'AB' };
+  const v3 = { ...v2, title: 'ABC', labRoom: 'P202' };
+  const v4 = { ...v3, title: 'ABCD', labRoom: 'P202' };
+
+  const results = await Promise.all([
+    sync.save(v1, { base: v0, patch: { title: 'A' } }),
+    sync.save(v2, { base: v1, patch: { title: 'AB' } }),
+    sync.save(v3, { base: v2, patch: { title: 'ABC', labRoom: 'P202' } }),
+    sync.save(v4, { base: v3, patch: { title: 'ABCD' } })
+  ]);
+
+  assert.ok(results.every((r) => r.success && !r.pending));
+  assert.equal(pending.size, 0);
+  assert.equal(records.get('QA').title, 'ABCD');
+  assert.equal(records.get('QA').labRoom, 'P202');
+  // 1 initial create + 1 first keystroke + 1 coalesced batch for remaining keystrokes = 3 transactions instead of 5
+  assert.equal(txCount, 3);
+});
+
+test('previously stuck false-conflict drafts auto-heal on retry/pull while real conflicts stay protected', async () => {
+  const h = harness();
+  const { data: v0 } = await h.sync.save(experiment());
+  const { data: v1 } = await h.sync.save({ ...v0, title: 'A' }, { base: v0, patch: { title: 'A' } });
+
+  // Simulate two drafts that were falsely marked conflicted during an earlier race when v1 was still settling
+  await h.drafts.put({
+    id: 'stuck-1',
+    experimentId: 'QA',
+    creatorId: 'user-a',
+    base: v1,
+    patch: { title: 'AB' },
+    experiment: { ...v1, title: 'AB' },
+    kind: 'edit',
+    sequence: 1001,
+    conflict: 'Xung đột tại title. Bản nháp được giữ trên máy.'
+  });
+  await h.drafts.put({
+    id: 'stuck-2',
+    experimentId: 'QA',
+    creatorId: 'user-a',
+    base: { ...v1, title: 'AB' },
+    patch: { title: 'ABC' },
+    experiment: { ...v1, title: 'ABC' },
+    kind: 'edit',
+    sequence: 1002,
+    conflict: 'Xung đột tại title. Bản nháp được giữ trên máy.'
+  });
+
+  await h.sync.pull();
+  assert.equal(h.pending.size, 0);
+  assert.equal(h.records.get('QA').title, 'ABC');
+});
+
+test('transient Safari/fetch network failures queue as pending instead of false conflict', async () => {
+  const h = harness();
+  const { data: base } = await h.sync.save(experiment());
+  let failNetwork = true;
+  const flakyDriver = {
+    ...h.driver,
+    async transaction(id, update) {
+      if (failNetwork) throw new TypeError('Load failed');
+      return h.driver.transaction(id, update);
+    }
+  };
+  const sync = createCloudSync({ driver: flakyDriver, drafts: h.drafts, getUser: () => ({ uid: 'user-a', email: 'a@qa.invalid' }), online: () => true });
+  const res = await sync.save({ ...base, title: 'from-web' }, { base, patch: { title: 'from-web' } });
+  assert.equal(res.success, true);
+  assert.equal(res.pending, true);
+  assert.equal([...h.pending.values()][0].conflict, undefined);
+
+  failNetwork = false;
+  await sync.pull();
+  assert.equal(h.pending.size, 0);
+  assert.equal(h.records.get('QA').title, 'from-web');
+});
+
+test('editing a legacy-linked experiment on Web preserves legacy creatorId so Phone stays synced', async () => {
+  const h = harness();
+  h.records.set('QA', { ...experiment(), creatorId: 'stu_phone_old', creatorEmail: 'phone@lab.local', researcher: 'Harry Nguyen', revision: 1 });
+  const webUser = { uid: 'stu_web_new', email: 'web@gmail.com', displayName: 'Harry Nguyen', isLocal: true, legacyOwnerIds: ['stu_phone_old'] };
+  h.setUser(webUser);
+  const loaded = normalizeCloudRecord(h.records.get('QA'), webUser);
+  const saved = await h.sync.save({ ...loaded, title: 'Updated on Web' }, { base: loaded, patch: { title: 'Updated on Web' } });
+  assert.equal(saved.success, true);
+  assert.equal(h.records.get('QA').title, 'Updated on Web');
+  assert.equal(h.records.get('QA').creatorId, 'stu_phone_old');
+});
