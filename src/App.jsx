@@ -8,7 +8,8 @@ import { ExperimentDetail } from './pages/ExperimentDetail';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DemoControls } from './components/DemoControls';
-import { PlusCircle, X, FlaskConical, Beaker } from 'lucide-react';
+import { TemplateRunModal } from './components/TemplateRunModal';
+import { PlusCircle, X, FlaskConical, Beaker, Copy } from 'lucide-react';
 
 function AppContent() {
   const {
@@ -16,13 +17,15 @@ function AppContent() {
     activeExperiment,
     activeExperimentId,
     setActiveExperimentId,
-    createNewExperiment
+    createNewExperiment,
+    openTemplateBuilder
   } = useExperiment();
 
   const { currentUser, loading, isAuthModalOpen, setIsAuthModalOpen } = useAuth();
 
   const [currentView, setCurrentView] = useState('dashboard'); // 'dashboard' | 'detail'
   const [newModalOpen, setNewModalOpen] = useState(false);
+  const [launchIntent, setLaunchIntent] = useState(null);
 
   useEffect(() => {
     if (!newModalOpen) return;
@@ -46,6 +49,8 @@ function AppContent() {
   const [newResearcher, setNewResearcher] = useState('Nghiên cứu viên');
   const [newLabRoom, setNewLabRoom] = useState('Phòng Hóa Dược');
   const [newTargetName, setNewTargetName] = useState('');
+  const [newProjectName, setNewProjectName] = useState('');
+  const [newSeriesName, setNewSeriesName] = useState('');
 
   // Keep researcher updated if user logs in
   useEffect(() => {
@@ -58,6 +63,8 @@ function AppContent() {
     setNewCode(`SYN-${Date.now().toString().slice(-3)}`);
     setNewTitle('');
     setNewTargetName('');
+    setNewProjectName('');
+    setNewSeriesName('');
     if (currentUser?.displayName) {
       setNewResearcher(currentUser.displayName);
     }
@@ -72,31 +79,40 @@ function AppContent() {
     }
 
     try {
-    const created = await createNewExperiment({
-      code: newCode.trim() || 'SYN-EXP',
-      title: newTitle.trim(),
-      researcher: newResearcher.trim() || currentUser?.displayName || 'Nghiên cứu viên',
-      labRoom: newLabRoom.trim(),
-      targetName: newTargetName.trim() || 'Sản phẩm mục tiêu',
-      creatorId: currentUser?.uid || null,
-      creatorEmail: currentUser?.email || null,
-      creatorName: currentUser?.displayName || currentUser?.email || newResearcher.trim()
-    });
+      const seriesTrim = newSeriesName.trim();
+      await createNewExperiment({
+        code: newCode.trim() || 'SYN-EXP',
+        title: newTitle.trim(),
+        researcher: newResearcher.trim() || currentUser?.displayName || 'Nghiên cứu viên',
+        labRoom: newLabRoom.trim(),
+        targetName: newTargetName.trim() || 'Sản phẩm mục tiêu',
+        projectName: newProjectName.trim(),
+        ...(seriesTrim
+          ? { seriesId: `SER-${crypto.randomUUID().slice(0, 8)}`, seriesName: seriesTrim }
+          : {}),
+        creatorId: currentUser?.uid || null,
+        creatorEmail: currentUser?.email || null,
+        creatorName: currentUser?.displayName || currentUser?.email || newResearcher.trim()
+      });
 
-    setNewModalOpen(false);
-    setCurrentView('detail');
-    } catch (error) { alert(error.message); }
+      setNewModalOpen(false);
+      setLaunchIntent(null);
+      setCurrentView('detail');
+    } catch (error) {
+      alert(error.message);
+    }
   };
 
-  const handleSelectExperiment = (id) => {
+  const handleSelectExperiment = (id, intent = null) => {
     setActiveExperimentId(id);
+    setLaunchIntent(intent);
     setCurrentView('detail');
   };
 
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white p-4">
-        <FlaskConical className="w-12 h-12 text-teal-400 animate-bounce mb-3" />
+        <FlaskConical className="w-12 h-12 text-teal-400 animate-pulse mb-3" />
         <h2 className="text-base font-bold text-slate-100">Đang khởi tạo Sổ Tay Hóa Dược...</h2>
         <p className="text-xs text-slate-400 mt-1">Đồng bộ dữ liệu phòng thí nghiệm</p>
       </div>
@@ -129,7 +145,12 @@ function AppContent() {
             />
           ) : (
             <ExperimentDetail
-              onBackToDashboard={() => setCurrentView('dashboard')}
+              onBackToDashboard={() => {
+                setLaunchIntent(null);
+                setCurrentView('dashboard');
+              }}
+              launchIntent={launchIntent}
+              onClearLaunchIntent={() => setLaunchIntent(null)}
             />
           )}
         </ErrorBoundary>
@@ -260,6 +281,47 @@ function AppContent() {
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">
+                    Dự án (tùy chọn):
+                  </label>
+                  <input
+                    type="text"
+                    value={newProjectName}
+                    onChange={(e) => setNewProjectName(e.target.value)}
+                    placeholder="VD: Đề tài Coumarin"
+                    className="w-full h-11 leading-normal bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">
+                    Loạt phản ứng cùng mục tiêu (tùy chọn):
+                  </label>
+                  <input
+                    type="text"
+                    value={newSeriesName}
+                    onChange={(e) => setNewSeriesName(e.target.value)}
+                    placeholder="VD: Khảo sát bước đóng vòng"
+                    className="w-full h-11 leading-normal bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {(experiments.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewModalOpen(false);
+                    openTemplateBuilder(experiments[0]?.id || null);
+                  }}
+                  className="w-full bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 rounded-xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-center gap-2 min-h-[44px] cursor-pointer transition-colors"
+                >
+                  <Copy className="w-4 h-4 text-teal-700" />
+                  <span>Tạo từ Mẫu quy trình có sẵn hoặc tạo Loạt so sánh A / B / C</span>
+                </button>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -280,6 +342,20 @@ function AppContent() {
           </div>
         </div>
       )}
+
+      {/* CONTROLLED PROTOCOL TEMPLATE & A/B/C SERIES BUILDER MODAL */}
+      <TemplateRunModal
+        onRunsCreated={(runs) => {
+          if (runs?.length === 1) {
+            setActiveExperimentId(runs[0].id);
+            setLaunchIntent(null);
+            setCurrentView('detail');
+          } else if (runs?.length > 1) {
+            setLaunchIntent(null);
+            setCurrentView('dashboard');
+          }
+        }}
+      />
 
       {/* AUTH MODAL FOR STUDENT SIGN-IN & REGISTER */}
       <AuthModal

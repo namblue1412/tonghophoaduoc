@@ -1,10 +1,11 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import {
   saveExperimentData,
   deleteExperimentData,
   permanentlyDeleteExperimentsBatch,
   loadExperimentsData,
+  readExperimentById,
   isFirebaseConfigured,
   isDemoBackend,
   uploadImage,
@@ -14,10 +15,21 @@ import {
   syncNowCloudData,
   isDeletedRecord
 } from '../services/firebase';
-import { changedFields, deriveExperiment, mergePatch } from '../domain/experiment.js';
+import { asArray, changedFields, deriveExperiment, mergePatch } from '../domain/experiment.js';
 import { prepareDemoImport } from '../domain/demoImport.js';
 import { localDate } from '../domain/chemistry.js';
 import { emptyReagentInputs } from '../domain/display.js';
+import { createCheckpoint, syncCheckpointsWithTimer } from '../domain/labWorkbench.js';
+import {
+  buildExperimentsFromTemplate,
+  createVersionedProtocolTemplate,
+  readProtocolTemplates,
+  writeProtocolTemplates
+} from '../domain/protocolTemplates.js';
+import {
+  readAccountSummaryCache,
+  writeAccountSummaryCache
+} from '../services/summaryCache.js';
 
 const ExperimentContext = createContext();
 
@@ -26,9 +38,18 @@ export const ExperimentProvider = ({ children }) => {
   const [allExperiments, setAllExperiments] = useState([]);
   const allExperimentsRef = useRef([]);
   const pendingSaveIdsRef = useRef(new Map());
+  const [savingIdsVersion, setSavingIdsVersion] = useState(0);
   const [syncError, setSyncError] = useState('');
+  const [summaryCachedAt, setSummaryCachedAt] = useState(null);
+  const [cloudReconciled, setCloudReconciled] = useState(false);
+  const [cloudReconciledAt, setCloudReconciledAt] = useState(null);
+  const [protocolTemplates, setProtocolTemplates] = useState([]);
+  const [conflictTargetId, setConflictTargetId] = useState(null);
+  const [templateModalSource, setTemplateModalSource] = useState(null);
+
   const beginSave = (id) => {
     pendingSaveIdsRef.current.set(id, (pendingSaveIdsRef.current.get(id) || 0) + 1);
+    setSavingIdsVersion((v) => v + 1);
     setIsSyncing(true);
     setSyncError('');
   };
@@ -36,6 +57,7 @@ export const ExperimentProvider = ({ children }) => {
     const count = (pendingSaveIdsRef.current.get(id) || 1) - 1;
     if (count > 0) pendingSaveIdsRef.current.set(id, count);
     else pendingSaveIdsRef.current.delete(id);
+    setSavingIdsVersion((v) => v + 1);
     setIsSyncing(pendingSaveIdsRef.current.size > 0);
     if (!pendingSaveIdsRef.current.size) void refreshDemoData();
   };
@@ -53,7 +75,7 @@ export const ExperimentProvider = ({ children }) => {
   const [dataLoadError, setDataLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
 
-  // Initialize and subscribe directly to Firebase Cloud
+  // Initialize account protocol templates & fast <1s summary cache, then reconcile live Firebase Cloud
   useEffect(() => {
     allExperimentsRef.current = [];
     setAllExperiments([]);
@@ -61,32 +83,71 @@ export const ExperimentProvider = ({ children }) => {
     setSyncError('');
     setLastSaved(null);
     setLegacyOwners([]);
+    setSummaryCachedAt(null);
+    setCloudReconciled(false);
+    setCloudReconciledAt(null);
+    setConflictTargetId(null);
     setDataLoadState('loading');
     setDataLoadError('');
     pendingSaveIdsRef.current.clear();
+    setSavingIdsVersion((v) => v + 1);
     setIsSyncing(false);
-    if (!currentUser?.uid) return;
+
+    if (!currentUser?.uid) {
+      setProtocolTemplates([]);
+      return;
+    }
+
+    setProtocolTemplates(readProtocolTemplates(currentUser.uid));
+
+    // Fast path (< 10ms): hydrate lightweight account summary cache immediately before cloud responds
+    const cachedSummary = readAccountSummaryCache(currentUser.uid);
+    if (cachedSummary && cachedSummary.items.length > 0) {
+      const sortedCached = [...cachedSummary.items].sort(
+        (a, b) => new Date(b.updatedAt || b.date || 0) - new Date(a.updatedAt || a.date || 0)
+      );
+      allExperimentsRef.current = sortedCached;
+      setAllExperiments(sortedCached);
+      setSummaryCachedAt(cachedSummary.cachedAt);
+      setDataLoadState('ready');
+    }
+
     const isCloud = isFirebaseConfigured();
     setSyncMode(isCloud ? 'firebase' : 'local');
 
     let receivedCloud = false, cancelled = false;
     const unsubscribe = loadExperimentsData((loadedData, mode, details) => {
       if (cancelled) return;
-      if (details?.cloudLoaded !== false) {
-        receivedCloud = true; setDataLoadState('ready'); setDataLoadError('');
+      const isAuthoritativeCloud = details?.cloudLoaded !== false;
+      if (isAuthoritativeCloud) {
+        receivedCloud = true;
+        setCloudReconciled(true);
+        const now = new Date();
+        setCloudReconciledAt(now);
+        setDataLoadState('ready');
+        setDataLoadError('');
       }
       setLegacyOwners(details?.legacyOwners || []);
       setSyncMode(mode);
       const incoming = (loadedData || []).filter((item) => !isDeletedRecord(item) && item.creatorId === currentUser.uid).map(deriveExperiment);
 
-      // Only preserve in-memory items that are actively being saved right now by user interaction
+      // If cloud has not responded yet and incoming only contains partial pending drafts, merge drafts over cached summary!
       const currentMem = allExperimentsRef.current || [];
       const mergedMap = new Map();
+
+      if (!isAuthoritativeCloud && currentMem.some((item) => item?._summaryOnly)) {
+        for (const cachedItem of currentMem) {
+          if (cachedItem && cachedItem.id && cachedItem.creatorId === currentUser.uid) {
+            mergedMap.set(cachedItem.id, cachedItem);
+          }
+        }
+      }
 
       for (const item of incoming) {
         if (item && item.id) mergedMap.set(item.id, item);
       }
       for (const memItem of currentMem) {
+        if (memItem?._summaryOnly) continue;
         if (isDeletedRecord(memItem) || memItem.creatorId !== currentUser.uid) continue;
         if (!pendingSaveIdsRef.current.has(memItem.id)) continue;
         const incItem = mergedMap.get(memItem.id);
@@ -99,9 +160,14 @@ export const ExperimentProvider = ({ children }) => {
       );
       allExperimentsRef.current = finalData;
       setAllExperiments(finalData);
+
+      if (isAuthoritativeCloud) {
+        const written = writeAccountSummaryCache(currentUser.uid, finalData);
+        if (written?.cachedAt) setSummaryCachedAt(written.cachedAt);
+      }
     }, currentUser.uid, (error) => {
       if (cancelled) return;
-      if (receivedCloud) setSyncError(error.message);
+      if (receivedCloud || allExperimentsRef.current.length > 0) setSyncError(error.message);
       else { setDataLoadState('error'); setDataLoadError(error.message); }
     });
 
@@ -147,6 +213,30 @@ export const ExperimentProvider = ({ children }) => {
   const activeExperiment =
     userExperiments.find((e) => e.id === activeExperimentId) ||
     (experiments.length > 0 ? experiments[0] : null);
+
+  // If the user selects an experiment while only its lightweight cached summary is loaded,
+  // hydrate its single full record immediately on demand so images & details arrive fast.
+  const hydrateFullExperiment = useCallback(async (id) => {
+    if (!id || !currentUser?.uid) return null;
+    const existing = allExperimentsRef.current.find((e) => e.id === id);
+    if (existing && !existing._summaryOnly) return existing;
+    try {
+      const fullRecord = await readExperimentById(id);
+      if (!fullRecord) return existing || null;
+      const nextList = allExperimentsRef.current.map((item) => (item.id === id ? fullRecord : item));
+      allExperimentsRef.current = nextList;
+      setAllExperiments(nextList);
+      return fullRecord;
+    } catch {
+      return existing || null;
+    }
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
+    if (activeExperiment?._summaryOnly && activeExperiment?.id) {
+      void hydrateFullExperiment(activeExperiment.id);
+    }
+  }, [activeExperiment?.id, activeExperiment?._summaryOnly, hydrateFullExperiment]);
 
   // Explicit bi-directional cloud sync: push pending drafts & pull latest cloud records
   const syncNow = async () => {
@@ -194,10 +284,20 @@ export const ExperimentProvider = ({ children }) => {
     beginSave(id);
 
     const baseList = allExperimentsRef.current.length > 0 ? allExperimentsRef.current : allExperiments;
-    const target = baseList.find((e) => e.id === id);
+    let target = baseList.find((e) => e.id === id);
     if (!target) {
       endSave(id);
       return;
+    }
+
+    if (target._summaryOnly) {
+      const hydrated = await hydrateFullExperiment(id);
+      if (!hydrated || hydrated._summaryOnly) {
+        endSave(id);
+        setSyncError('Đang tải hồ sơ đầy đủ từ đám mây, vui lòng thử lại sau giây lát.');
+        return { success: false };
+      }
+      target = hydrated;
     }
 
     if (target.creatorId !== currentUser?.uid || target.inTrash) {
@@ -205,7 +305,17 @@ export const ExperimentProvider = ({ children }) => {
       setSyncError('Không được chỉnh sửa bản trong thùng rác hoặc của người khác.');
       return { success: false };
     }
-    const patch = changedFields(target, { ...target, ...updatedFields }) || {};
+
+    // Automatically keep reaction-clock checkpoints synchronized when reactionTimer changes
+    let effectiveUpdates = updatedFields;
+    if (updatedFields.reactionTimer && !updatedFields.checkpoints && Array.isArray(target.checkpoints) && target.checkpoints.length > 0) {
+      effectiveUpdates = {
+        ...updatedFields,
+        checkpoints: syncCheckpointsWithTimer(target.checkpoints, updatedFields.reactionTimer)
+      };
+    }
+
+    const patch = changedFields(target, { ...target, ...effectiveUpdates }) || {};
     if (Object.keys(patch).length === 0) {
       endSave(id);
       if (target.demoPending || target.demoConflict) return await syncNow();
@@ -217,9 +327,13 @@ export const ExperimentProvider = ({ children }) => {
       updatedAt: new Date().toISOString()
     });
 
-    const nextList = baseList.map((e) => (e.id === id ? merged : e));
+    const currentBaseList = allExperimentsRef.current.length > 0 ? allExperimentsRef.current : baseList;
+    const nextList = currentBaseList.map((e) => (e.id === id ? merged : e));
     allExperimentsRef.current = nextList;
     setAllExperiments(nextList);
+    if (currentUser?.uid && !nextList.some((item) => item?._summaryOnly)) {
+      writeAccountSummaryCache(currentUser.uid, nextList);
+    }
 
     try {
       const result = requireSuccess(await saveExperimentData(merged, { base: target, patch, user: currentUser }));
@@ -245,6 +359,13 @@ export const ExperimentProvider = ({ children }) => {
       creatorId: currentUser?.uid || null,
       creatorEmail: currentUser?.email || null,
       creatorName: currentUser?.displayName || currentUser?.email || 'Nghiên cứu viên',
+      projectName: customMeta.projectName || '',
+      ...(customMeta.seriesId ? { seriesId: customMeta.seriesId, seriesName: customMeta.seriesName || '' } : {}),
+      ...(customMeta.conditionLabel ? { conditionLabel: customMeta.conditionLabel } : {}),
+      pinned: Boolean(customMeta.pinned),
+      nextAction: customMeta.nextAction || '',
+      checkpoints: [],
+      quickNotes: [],
       date: localDate(),
       status: 'draft',
       // Configurable units: 'g' / 'mol' or 'mg' / 'mmol'
@@ -431,6 +552,7 @@ export const ExperimentProvider = ({ children }) => {
     const nextCreatedList = [newExperiment, ...allExperimentsRef.current];
     allExperimentsRef.current = nextCreatedList;
     setAllExperiments(nextCreatedList);
+    if (currentUser?.uid) writeAccountSummaryCache(currentUser.uid, nextCreatedList);
     setActiveExperimentId(newId);
     try {
       const result = requireSuccess(await saveExperimentData(newExperiment, { user: currentUser }));
@@ -549,55 +671,177 @@ export const ExperimentProvider = ({ children }) => {
   // Default deleteExperiment moves to Trash so user is protected from accidental deletion
   const deleteExperiment = moveToTrash;
 
-  // Duplicate experiment
-  const duplicateExperiment = async (id) => {
-    const original =
+  // Save an experiment as a versioned protocol template (v1, v2...)
+  const saveAsProtocolTemplate = ({ experimentId, name, familyId = null, changeNote = '' }) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập để lưu mẫu quy trình.');
+    const sourceExp =
+      allExperimentsRef.current.find((e) => e.id === experimentId) ||
+      experiments.find((e) => e.id === experimentId);
+    if (!sourceExp) throw new Error('Không tìm thấy phản ứng nguồn.');
+    const { template, templates } = createVersionedProtocolTemplate({
+      experiment: sourceExp,
+      existingTemplates: protocolTemplates,
+      name,
+      familyId,
+      changeNote
+    });
+    setProtocolTemplates(templates);
+    writeProtocolTemplates(currentUser.uid, templates);
+    return template;
+  };
+
+  const deleteProtocolTemplate = (templateId) => {
+    if (!currentUser?.uid) return;
+    const next = protocolTemplates.filter((t) => t.id !== templateId);
+    setProtocolTemplates(next);
+    writeProtocolTemplates(currentUser.uid, next);
+  };
+
+  // Create 1 controlled run or a parallel A/B/C condition series from a template or existing experiment
+  const createRunsFromTemplate = async (templateOptions = {}) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập để tạo phản ứng.');
+    let source = templateOptions.source;
+    if (source?._summaryOnly && source?.id) {
+      source = (await hydrateFullExperiment(source.id)) || source;
+    }
+
+    const runs = buildExperimentsFromTemplate({
+      ...templateOptions,
+      source,
+      user: currentUser
+    });
+
+    runs.forEach((r) => beginSave(r.id));
+    const nextList = [...runs, ...allExperimentsRef.current];
+    allExperimentsRef.current = nextList;
+    setAllExperiments(nextList);
+    writeAccountSummaryCache(currentUser.uid, nextList);
+    if (runs.length === 1) {
+      setActiveExperimentId(runs[0].id);
+    }
+
+    const savedRuns = [];
+    try {
+      for (const run of runs) {
+        const res = requireSuccess(await saveExperimentData(run, { user: currentUser }));
+        savedRuns.push(res.data || run);
+      }
+      return savedRuns;
+    } catch (error) {
+      setSyncError(error.message);
+      throw error;
+    } finally {
+      runs.forEach((r) => endSave(r.id));
+    }
+  };
+
+  // Open controlled template modal (or duplicate safely without leaking old measured weights)
+  const openTemplateBuilder = async (idOrSource = null) => {
+    if (!idOrSource) {
+      setTemplateModalSource({ mode: 'library', experiment: null });
+      return;
+    }
+    const found =
+      typeof idOrSource === 'string'
+        ? experiments.find((e) => e.id === idOrSource) ||
+          allExperimentsRef.current.find((e) => e.id === idOrSource)
+        : idOrSource;
+    if (!found) return;
+    const full = found._summaryOnly ? (await hydrateFullExperiment(found.id)) || found : found;
+    setTemplateModalSource({ mode: 'experiment', experiment: full });
+  };
+
+  // Safe direct duplicate fallback (strictly blanks actualMass, actualVolume, density, notes & defaults purity=100%)
+  const duplicateExperiment = async (id, options = {}) => {
+    if (!options.direct) {
+      await openTemplateBuilder(id);
+      return;
+    }
+    let original =
       experiments.find((e) => e.id === id) ||
       allExperimentsRef.current.find((e) => e.id === id) ||
       allExperiments.find((e) => e.id === id);
     if (!original) return;
-
-    const dupId = `EXP-${crypto.randomUUID()}`;
-    const duplicated = {
-      ...JSON.parse(JSON.stringify(original)),
-      id: dupId,
-      code: `${original.code}-COPY`,
-      title: `${original.title} (Lần chạy mới)`,
-      revision: 0, auditTrail: [], tlcTimeline: [], analytics: { records: [] }, reportProducts: [],
-      workup: { ...original.workup, crudeTubes: [], crudeTareMass: '0', crudeGrossMass: '0', crudeMass: 0, crudeMassSource: 'tubes' },
-      columnAndYield: { ...original.columnAndYield, fractions: (original.columnAndYield?.fractions || []).map((f) => ({ ...f, group: null, groupTag: null, groupColor: null, spotPattern: 'empty', tlcChecked: false })), fractionGroups: [], fractionTlcPlates: [], eppendorfYield: { tubes: [], productMass: 0, tubeTareMass: '0', tubeGrossMass: '0', purityHplc: '', assayMassPercent: '' } },
-      date: localDate(),
-      creatorId: currentUser?.uid || null,
-      creatorEmail: currentUser?.email || null,
-      creatorName: currentUser?.displayName || currentUser?.email || 'Nghiên cứu viên',
-      researcher: currentUser?.displayName || original.researcher,
-      status: 'draft',
-      inTrash: false,
-      trashedAt: null,
-      reactionTimer: {
-        status: 'idle',
-        totalSeconds: 0,
-        lastStartTime: null,
-        temperature: original.reactionTimer?.temperature || '',
-        intervals: []
-      },
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    beginSave(dupId);
-    const nextDupList = [duplicated, ...allExperimentsRef.current];
-    allExperimentsRef.current = nextDupList;
-    setAllExperiments(nextDupList);
-    setActiveExperimentId(dupId);
-    try {
-      requireSuccess(await saveExperimentData(deriveExperiment(duplicated), { user: currentUser }));
-    } catch (error) {
-      setSyncError(error.message);
-    } finally {
-      endSave(dupId);
+    if (original._summaryOnly) {
+      original = (await hydrateFullExperiment(id)) || original;
     }
+    return await createRunsFromTemplate({
+      source: original,
+      baseCode: `${original.code}-MỚI`,
+      baseTitle: `${original.title} (Lần chạy mới)`,
+      projectName: original.projectName || '',
+      seriesId: original.seriesId || '',
+      seriesName: original.seriesName || ''
+    });
   };
+
+  // Workbench quick mutations: Pin, Checkpoints, Next Action, Quick Observation
+  const togglePinExperiment = async (id) => {
+    const target = allExperimentsRef.current.find((e) => e.id === id);
+    if (!target || target.inTrash) return;
+    return await updateExperiment(id, { pinned: !target.pinned });
+  };
+
+  const addExperimentCheckpoint = async (id, checkpointOptions = {}) => {
+    let target = allExperimentsRef.current.find((e) => e.id === id);
+    if (!target || target.inTrash) return null;
+    if (target._summaryOnly) {
+      target = (await hydrateFullExperiment(id)) || target;
+    }
+    const newChk = createCheckpoint({
+      ...checkpointOptions,
+      reactionTimer: target.reactionTimer
+    });
+    await updateExperiment(id, {
+      checkpoints: [...asArray(target.checkpoints), newChk]
+    });
+    return newChk;
+  };
+
+  const completeExperimentCheckpoint = async (id, checkpointId) => {
+    const target = allExperimentsRef.current.find((e) => e.id === id);
+    if (!target || target.inTrash) return;
+    const nowIso = new Date().toISOString();
+    const updated = asArray(target.checkpoints).map((chk) =>
+      chk.id === checkpointId ? { ...chk, completedAt: nowIso } : chk
+    );
+    return await updateExperiment(id, { checkpoints: updated });
+  };
+
+  const removeExperimentCheckpoint = async (id, checkpointId) => {
+    const target = allExperimentsRef.current.find((e) => e.id === id);
+    if (!target || target.inTrash) return;
+    const updated = asArray(target.checkpoints).filter((chk) => chk.id !== checkpointId);
+    return await updateExperiment(id, { checkpoints: updated });
+  };
+
+  const saveQuickBenchUpdate = async (id, { observationText = '', nextAction } = {}) => {
+    let target = allExperimentsRef.current.find((e) => e.id === id);
+    if (!target || target.inTrash) return;
+    if (target._summaryOnly) {
+      target = (await hydrateFullExperiment(id)) || target;
+    }
+    const patch = {};
+    if (nextAction !== undefined) {
+      patch.nextAction = String(nextAction).trim();
+    }
+    const cleanNote = String(observationText || '').trim();
+    if (cleanNote) {
+      const entry = {
+        id: `qnote-${crypto.randomUUID()}`,
+        text: cleanNote,
+        createdAt: new Date().toISOString()
+      };
+      patch.quickNotes = [entry, ...asArray(target.quickNotes)];
+    }
+    if (Object.keys(patch).length === 0) return { success: true };
+    return await updateExperiment(id, patch);
+  };
+
+  const savingIdsSet = useMemo(
+    () => new Set(pendingSaveIdsRef.current.keys()),
+    [savingIdsVersion]
+  );
 
   // Export all user's data to JSON
   const exportAllToJson = () => {
@@ -674,6 +918,26 @@ export const ExperimentProvider = ({ children }) => {
         syncMode,
         isSyncing,
         lastSaved,
+        summaryCachedAt,
+        cloudReconciled,
+        cloudReconciledAt,
+        savingIdsSet,
+        conflictTargetId,
+        openConflictDialog: (id) => setConflictTargetId(id),
+        closeConflictDialog: () => setConflictTargetId(null),
+        protocolTemplates,
+        saveAsProtocolTemplate,
+        deleteProtocolTemplate,
+        createRunsFromTemplate,
+        templateModalSource,
+        openTemplateBuilder,
+        closeTemplateBuilder: () => setTemplateModalSource(null),
+        togglePinExperiment,
+        addExperimentCheckpoint,
+        completeExperimentCheckpoint,
+        removeExperimentCheckpoint,
+        saveQuickBenchUpdate,
+        hydrateFullExperiment,
         uploadImage
       }}
     >

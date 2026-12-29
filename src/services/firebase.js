@@ -502,6 +502,14 @@ export const retryDemoDrafts = () => cloudSync.retry();
 export const syncNowCloudData = () => cloudSync.pull();
 export const getDemoConflict = (id) => cloudSync.conflict(id);
 export const resolveDemoConflict = (snapshot, choice) => cloudSync.resolve(snapshot, choice);
+export async function readExperimentById(id) {
+  const user = identity.current();
+  if (!user?.uid || !id) return null;
+  const raw = await driver.read(id);
+  if (!raw || raw._deleted) return null;
+  const normalized = normalizeCloudRecord(raw, user);
+  return normalized?.creatorId === user.uid ? normalized : null;
+}
 export async function importDemoExperiments(items, user) {
   try {
     if (identity.current()?.uid !== user.uid || items.some((item) => item.creatorId !== user.uid)) throw new Error('Tài khoản đã đổi hoặc không có quyền nhập.');

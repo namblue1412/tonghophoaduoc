@@ -117,6 +117,12 @@ async function notify() {
 }
 function changed() { bus?.postMessage('changed'); void notify(); }
 export const refreshDemoData = () => notify();
+export async function readExperimentById(id) {
+  if (!currentUser?.uid || !id) return null;
+  const records = await readStore('records');
+  const found = records.find((r) => r.id === id && r.creatorId === currentUser.uid && !r._deleted);
+  return found ? deriveExperiment(found) : null;
+}
 if (bus) bus.onmessage = () => void notify();
 export function loadExperimentsData(callback, uid = currentUser?.uid, onError) {
   const entry = { callback, uid, onError };

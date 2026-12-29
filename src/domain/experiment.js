@@ -48,6 +48,8 @@ export function deriveExperiment(exp) {
   intervals = intervals.map((it) => ({ ...it, durationSeconds: duration(it) }));
   return {
     ...exp, schemaVersion: 2, units, stoichiometry,
+    checkpoints: asArray(exp.checkpoints),
+    quickNotes: asArray(exp.quickNotes),
     equipment: asArray(exp.equipment), tlcTimeline: asArray(exp.tlcTimeline),
     reactionTimer: { ...timer, intervals, totalSeconds: timerTotal({ intervals }) },
     workup: { ...workup, crudeTubes, crudeMassSource, crudeMass },
@@ -55,7 +57,13 @@ export function deriveExperiment(exp) {
   };
 }
 
-const TRANSIENT_SYNC_KEYS = new Set(['demoPending', 'demoConflict']);
+const TRANSIENT_SYNC_KEYS = new Set([
+  'demoPending',
+  'demoConflict',
+  '_summaryOnly',
+  '_cachedTlcCount',
+  '_cachedFractionTlcCount'
+]);
 
 // Canonical JSON representation independent of object key order and empty/null stripping
 // (matches how realtime cloud JSON stores objects and arrays after round-trip).

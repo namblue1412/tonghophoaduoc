@@ -24,11 +24,13 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Trash2,
-  RotateCcw
+  RotateCcw,
+  Pin
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { useDevice } from '../context/DeviceContext';
-import { useBulkCollapseController } from '../hooks/usePersistedCollapse';
+import { useBulkCollapseController, setPersistedCollapseValue } from '../hooks/usePersistedCollapse';
+import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
 import { ApparatusPreparation } from '../components/ApparatusPreparation';
 import { StoichiometryTable, parseDecimal } from '../components/StoichiometryTable';
 import { ReactionTimer } from '../components/ReactionTimer';
@@ -97,14 +99,24 @@ const WORKFLOW_STAGES = [
   }
 ];
 
-export const ExperimentDetail = ({ onBackToDashboard }) => {
+export const ExperimentDetail = ({
+  onBackToDashboard,
+  launchIntent = null,
+  onClearLaunchIntent
+}) => {
   const {
     activeExperiment,
     updateExperiment,
     duplicateExperiment,
     restoreExperiment,
     permanentlyDeleteExperiment,
-    isSyncing
+    isSyncing,
+    savingIdsSet,
+    openConflictDialog,
+    togglePinExperiment,
+    addExperimentCheckpoint,
+    completeExperimentCheckpoint,
+    removeExperimentCheckpoint
   } = useExperiment();
 
   const { isIPhone, isIPad, isMac } = useDevice();
@@ -117,8 +129,27 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
 
   const [saveToast, setSaveToast] = useState(false);
   const [activeNav, setActiveNav] = useState('stoichiometry');
+  const [tlcAutoOpenToken, setTlcAutoOpenToken] = useState(null);
   // viewMode: 'all' (full scroll) | 'focus' (single step focus - great for iPad & iPhone)
   const [viewMode, setViewMode] = useState('all');
+
+  // Execute direct 1-tap launch intents from "Hôm nay ở lab" (e.g. jump straight to TLC capture!)
+  useEffect(() => {
+    if (!launchIntent || !activeExperiment?.id) return;
+    const targetStage = launchIntent.stage || 'stoichiometry';
+    setActiveNav(targetStage);
+    setPersistedCollapseValue(activeExperiment.id, targetStage, true);
+    if (launchIntent.openAddTlc) {
+      setTlcAutoOpenToken(launchIntent.token || Date.now());
+    }
+    const stageMeta = WORKFLOW_STAGES.find((s) => s.id === targetStage);
+    if (stageMeta) {
+      setTimeout(() => {
+        document.getElementById(stageMeta.sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    }
+    onClearLaunchIntent?.();
+  }, [launchIntent, activeExperiment?.id]);
   const [printFull, setPrintFull] = useState(false);
   const [reportPreview, setReportPreview] = useState(false);
   const [reportOptions, setReportOptions] = useState(false);
@@ -447,6 +478,95 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
         </div>
       )}
 
+      {activeExperiment._summaryOnly && (
+        <div role="status" className="bg-teal-50 border border-teal-200 text-teal-900 rounded-2xl px-4 py-3 text-xs sm:text-sm font-semibold no-print">
+          Đang tải hồ sơ đầy đủ và hình ảnh TLC của phản ứng <strong>{activeExperiment.code}</strong> từ đám mây…
+        </div>
+      )}
+
+      {/* Compact Project / Series / Next Action & Per-Experiment Save Status Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs space-y-3 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ExperimentSyncBadge
+              experiment={activeExperiment}
+              isSavingNow={savingIdsSet?.has(activeExperiment.id)}
+              onOpenConflict={openConflictDialog}
+            />
+            {activeExperiment.templateSource?.version && (
+              <span className="text-[11px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-full">
+                Mẫu v{activeExperiment.templateSource.version}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => togglePinExperiment(activeExperiment.id)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 min-h-[40px] cursor-pointer transition-colors ${
+                activeExperiment.pinned
+                  ? 'bg-teal-600 text-white border-teal-700'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+              title="Ghim phản ứng này lên đầu màn hình Hôm nay ở lab"
+            >
+              <Pin className="w-3.5 h-3.5" />
+              <span>{activeExperiment.pinned ? 'Đã ghim trực bàn' : 'Ghim trực bàn'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => duplicateExperiment(activeExperiment.id)}
+              className="px-3 py-1.5 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-900 text-xs font-bold flex items-center gap-1.5 min-h-[40px] cursor-pointer transition-colors"
+              title="Tạo lần chạy mới hoặc loạt A/B/C từ phản ứng này"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Tạo từ mẫu / A-B-C</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
+          <input
+            type="text"
+            value={activeExperiment.projectName || ''}
+            onChange={(e) => handleMetaChange('projectName', e.target.value)}
+            placeholder="Dự án (VD: Kháng viêm Coumarin)..."
+            className="bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 font-medium text-slate-800 focus:outline-none min-h-[42px]"
+          />
+          <input
+            type="text"
+            value={activeExperiment.seriesName || ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              updateExperiment(activeExperiment.id, {
+                seriesName: val,
+                seriesId: val.trim()
+                  ? activeExperiment.seriesId || `SER-${activeExperiment.id.slice(-6)}`
+                  : ''
+              });
+            }}
+            placeholder="Loạt phản ứng (Series)..."
+            className="bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 font-medium text-slate-800 focus:outline-none min-h-[42px]"
+          />
+          <input
+            type="text"
+            value={activeExperiment.conditionLabel || ''}
+            onChange={(e) => handleMetaChange('conditionLabel', e.target.value)}
+            placeholder="Biến khảo sát (VD: Dung môi THF)..."
+            className="bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 font-medium text-slate-800 focus:outline-none min-h-[42px]"
+          />
+          <input
+            type="text"
+            value={activeExperiment.nextAction || ''}
+            onChange={(e) => handleMetaChange('nextAction', e.target.value)}
+            placeholder="Việc tiếp theo ở bàn lab..."
+            className="bg-teal-50/50 focus:bg-white border border-teal-200 rounded-xl px-3 py-2 font-semibold text-teal-950 focus:outline-none min-h-[42px]"
+          />
+        </div>
+      </div>
+
       <ExperimentReport experiment={activeExperiment} full={printFull} sections={reportSections} preview={reportPreview} onClose={() => setReportPreview(false)} />
       <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap gap-2 sm:gap-3">
@@ -531,10 +651,16 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
         <section id="section-timer" className="scroll-mt-28">
           <ReactionTimer
             experimentId={activeExperiment.id}
+            experimentCode={activeExperiment.code}
+            experimentTitle={activeExperiment.title}
             timerData={activeExperiment.reactionTimer}
             onChange={handleTimerChange}
             experimentStatus={activeExperiment.status}
             onStatusChange={handleStatusChange}
+            checkpoints={activeExperiment.checkpoints || []}
+            onAddCheckpoint={(opts) => addExperimentCheckpoint(activeExperiment.id, opts)}
+            onCompleteCheckpoint={(chkId) => completeExperimentCheckpoint(activeExperiment.id, chkId)}
+            onRemoveCheckpoint={(chkId) => removeExperimentCheckpoint(activeExperiment.id, chkId)}
           />
         </section>
       )}
@@ -543,6 +669,10 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
         <section id="section-tlc" className="scroll-mt-28">
           <TLCTracker
             experimentId={activeExperiment.id}
+            experimentCode={activeExperiment.code}
+            experimentTitle={activeExperiment.title}
+            autoOpenTrigger={tlcAutoOpenToken}
+            onAutoOpenHandled={() => setTlcAutoOpenToken(null)}
             tlcList={activeExperiment.tlcTimeline || []}
             onChange={handleTlcChange}
             currentTimerSeconds={totalCurrentTimer}
@@ -570,6 +700,8 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
         <section id="section-column" className="scroll-mt-28">
           <ColumnFractionManager
             experimentId={activeExperiment.id}
+            experimentCode={activeExperiment.code}
+            experimentTitle={activeExperiment.title}
             columnData={activeExperiment.columnAndYield}
             onChange={handleColumnChange}
             limitingMoles={limitingMoles}

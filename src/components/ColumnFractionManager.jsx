@@ -105,6 +105,8 @@ export const FRACTION_COLOR_PALETTE = [
 
 export const ColumnFractionManager = ({
   experimentId,
+  experimentCode = '',
+  experimentTitle = '',
   columnData,
   onChange,
   limitingMoles = 0,
@@ -2829,14 +2831,26 @@ export const ColumnFractionManager = ({
             onClick={handleCloseFracTlcModal}
           />
           <div className="relative z-10 bg-white w-full flex-1 sm:flex-initial sm:h-auto sm:max-h-[92vh] sm:max-w-2xl rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="p-3.5 px-4 border-b border-slate-100 flex items-center justify-between bg-white flex-shrink-0">
+            {/* Modal Header with Mandatory Reaction Code Ribbon */}
+            <div className="p-3.5 px-4 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between flex-shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl flex-shrink-0">
+                <div className="p-2 bg-indigo-600 text-white rounded-xl flex-shrink-0">
                   <Camera className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-bold text-base text-slate-900 truncate">
+                  {experimentCode && (
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-500 text-slate-950 px-2 py-0.5 rounded-md flex-shrink-0">
+                        {experimentCode}
+                      </span>
+                      {experimentTitle && (
+                        <span className="text-[11px] text-teal-200 font-medium truncate">
+                          {experimentTitle}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <h3 className="font-bold text-sm sm:text-base text-white truncate">
                     {editingFracTlcId ? `Chỉnh Sửa ${fracPlateName || 'Bản Sắc Ký'}` : `Chấm Bản Sắc Ký Mới #${(Array.isArray(fractionTlcPlates) ? fractionTlcPlates : Object.values(fractionTlcPlates || {})).length + 1}`}
                   </h3>
                 </div>
@@ -2844,7 +2858,7 @@ export const ColumnFractionManager = ({
               <button
                 type="button"
                 onClick={handleCloseFracTlcModal}
-                className="bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-600 px-3 py-2 rounded-xl min-h-[42px] flex items-center gap-1 font-bold text-xs cursor-pointer flex-shrink-0"
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white px-3 py-2 rounded-xl min-h-[44px] flex items-center gap-1 font-bold text-xs cursor-pointer flex-shrink-0"
                 title="Đóng (Esc)"
               >
                 <span>Đóng</span>
@@ -3238,14 +3252,26 @@ export const ColumnFractionManager = ({
             onClick={handleClosePoolTlcModal}
           />
           <div className="relative z-10 bg-white w-full flex-1 sm:flex-initial sm:h-auto sm:max-h-[90vh] sm:max-w-xl rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-white flex-shrink-0">
+            {/* Modal Header with Mandatory Reaction Code Ribbon */}
+            <div className="p-4 bg-slate-900 text-white border-b border-slate-800 flex items-center justify-between flex-shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="p-2 bg-emerald-100 text-emerald-800 rounded-xl flex-shrink-0">
+                <div className="p-2 bg-emerald-600 text-white rounded-xl flex-shrink-0">
                   <FlaskConical className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-bold text-base text-slate-900 truncate">
+                  {experimentCode && (
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-500 text-slate-950 px-2 py-0.5 rounded-md flex-shrink-0">
+                        {experimentCode}
+                      </span>
+                      {experimentTitle && (
+                        <span className="text-[11px] text-teal-200 font-medium truncate">
+                          {experimentTitle}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <h3 className="font-bold text-sm sm:text-base text-white truncate">
                     Sắc Ký TLC Mẫu Gộp: {activeGroup.name || activeGroup.range || 'Mẫu gộp'}
                   </h3>
                 </div>
@@ -3253,7 +3279,7 @@ export const ColumnFractionManager = ({
               <button
                 type="button"
                 onClick={handleClosePoolTlcModal}
-                className="bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-600 px-3 py-2 rounded-xl min-h-[42px] flex items-center gap-1 font-bold text-xs cursor-pointer flex-shrink-0"
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white px-3 py-2 rounded-xl min-h-[44px] flex items-center gap-1 font-bold text-xs cursor-pointer flex-shrink-0"
                 title="Đóng (Esc)"
               >
                 <span>Đóng</span>

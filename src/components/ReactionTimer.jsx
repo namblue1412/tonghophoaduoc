@@ -18,17 +18,40 @@ import {
   Plus,
   X,
   Save,
-  AlertCircle
+  AlertCircle,
+  BellPlus,
+  Check
 } from 'lucide-react';
 
 import { duration } from '../domain/experiment.js';
 import { localDate } from '../domain/chemistry.js';
+import { evaluateCheckpoint, formatRelativeCountdown } from '../domain/labWorkbench.js';
 import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
 import { CollapseToggleButton } from './CollapseToggleButton';
 
-export const ReactionTimer = ({ experimentId, timerData, onChange, experimentStatus, onStatusChange }) => {
+export const ReactionTimer = ({
+  experimentId,
+  experimentCode = '',
+  experimentTitle = '',
+  timerData,
+  onChange,
+  experimentStatus,
+  onStatusChange,
+  checkpoints = [],
+  onAddCheckpoint,
+  onCompleteCheckpoint,
+  onRemoveCheckpoint
+}) => {
   const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'timer', true);
   const [isHistoryOpen, , toggleHistoryOpen] = usePersistedCollapse(experimentId, 'timer.history', true);
+  const [customChkMinutes, setCustomChkMinutes] = useState('30');
+  const [customChkLabel, setCustomChkLabel] = useState('');
+  const [chkTickNow, setChkTickNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setChkTickNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
   const {
     status = 'idle', // 'idle' | 'running' | 'paused' | 'stopped'
     totalSeconds = 0,
@@ -559,6 +582,141 @@ export const ReactionTimer = ({ experimentId, timerData, onChange, experimentSta
             </div>
           </div>
         </div>
+
+        {/* Checkpoints / Scheduled Lab Milestones anchored to Reaction Clock */}
+        {onAddCheckpoint && (
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3 no-print">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <BellPlus className="w-4 h-4 text-teal-700" />
+                  <span>Mốc kiểm tra từ đồng hồ {experimentCode ? `(${experimentCode})` : ''}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Đặt mốc hẹn chấm TLC / quan sát — mở lại web sau khi khóa màn hình vẫn giữ và báo mốc quá hạn
+                </p>
+              </div>
+
+              {/* 1-Tap Quick Checkpoint Presets */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { min: 10, kind: 'tlc', label: 'Chấm TLC sau 10 phút', btn: '+10p TLC' },
+                  { min: 15, kind: 'check', label: 'Kiểm tra phản ứng sau 15 phút', btn: '+15p Kiểm tra' },
+                  { min: 30, kind: 'tlc', label: 'Chấm TLC sau 30 phút', btn: '+30p TLC' },
+                  { min: 60, kind: 'tlc', label: 'Chấm TLC sau 1 giờ', btn: '+1g TLC' },
+                  { min: 120, kind: 'workup', label: 'Kiểm tra kết thúc / Dập PƯ (2 giờ)', btn: '+2g Dập PƯ' }
+                ].map((preset) => (
+                  <button
+                    key={preset.btn}
+                    type="button"
+                    onClick={() =>
+                      onAddCheckpoint({
+                        kind: preset.kind,
+                        offsetMinutes: preset.min,
+                        label: preset.label
+                      })
+                    }
+                    className="bg-white hover:bg-teal-50 text-teal-900 border border-teal-200 px-3 py-1.5 rounded-xl text-xs font-mono tabular-nums font-bold min-h-[40px] cursor-pointer transition-colors"
+                  >
+                    {preset.btn}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Custom Checkpoint Input Row */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                type="text"
+                value={customChkLabel}
+                onChange={(e) => setCustomChkLabel(e.target.value)}
+                placeholder="Nội dung mốc hẹn (VD: Nhỏ thêm 0.5 mL Ac2O / Chấm TLC hệ 3:1)..."
+                className="flex-1 bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm min-h-[44px]"
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  max="2880"
+                  value={customChkMinutes}
+                  onChange={(e) => setCustomChkMinutes(e.target.value)}
+                  className="w-20 bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs sm:text-sm font-mono tabular-nums font-bold text-center min-h-[44px]"
+                  title="Số phút hẹn"
+                />
+                <span className="text-xs text-slate-600 font-medium">phút</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mins = Math.max(1, Number(customChkMinutes) || 30);
+                    onAddCheckpoint({
+                      kind: 'tlc',
+                      offsetMinutes: mins,
+                      label: customChkLabel.trim() || `Kiểm tra phản ứng (${mins} phút)`
+                    });
+                    setCustomChkLabel('');
+                  }}
+                  className="bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl min-h-[44px] cursor-pointer whitespace-nowrap"
+                >
+                  + Đặt mốc
+                </button>
+              </div>
+            </div>
+
+            {/* Active / Pending Checkpoints */}
+            {Array.isArray(checkpoints) &&
+              checkpoints.filter((c) => !c.completedAt).length > 0 && (
+                <div className="space-y-2 pt-1">
+                  {checkpoints
+                    .filter((c) => !c.completedAt)
+                    .map((chk) => {
+                      const ev = evaluateCheckpoint(chk, timerData, chkTickNow);
+                      const tone = ev.isOverdue
+                        ? 'bg-rose-100 border-rose-300 text-rose-950'
+                        : ev.isDueSoon
+                        ? 'bg-amber-100 border-amber-300 text-amber-950'
+                        : 'bg-white border-slate-200 text-slate-900';
+                      const labelTime = ev.isOverdue
+                        ? `Quá hạn ${formatRelativeCountdown(ev.overdueSeconds)}`
+                        : ev.state === 'paused'
+                        ? `Đang tạm dừng (còn ${formatRelativeCountdown(ev.remainingSeconds)})`
+                        : `Còn ${formatRelativeCountdown(ev.remainingSeconds)}`;
+
+                      return (
+                        <div
+                          key={chk.id}
+                          className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${tone}`}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold block">{chk.label}</span>
+                            <span className="font-mono tabular-nums font-extrabold text-[11px] block mt-0.5">
+                              {labelTime}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onCompleteCheckpoint?.(chk.id)}
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold min-h-[40px] flex items-center gap-1 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Đã xong</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveCheckpoint?.(chk.id)}
+                              className="p-2 text-slate-500 hover:text-rose-800 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
+                              title="Xóa mốc hẹn"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+          </div>
+        )}
 
         {/* Reaction Parameters Bar: Nhiệt độ, Tốc độ khuấy */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

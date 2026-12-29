@@ -1,6 +1,13 @@
 import { changedFields, deriveExperiment, mergePatch, asArray, canonicalValue, canonicalString, canonicalEqual } from '../domain/experiment.js';
 
-const clean = (value) => JSON.parse(JSON.stringify(value, (key, child) => ['demoPending', 'demoConflict'].includes(key) ? undefined : child));
+const clean = (value) =>
+  JSON.parse(
+    JSON.stringify(value, (key, child) =>
+      ['demoPending', 'demoConflict', '_summaryOnly', '_cachedTlcCount', '_cachedFractionTlcCount'].includes(key)
+        ? undefined
+        : child
+    )
+  );
 const isTransientNetworkError = (error) =>
   /network|disconnected|unavailable|offline|failed to fetch|load failed|networkerror|aborted|timeout|timed out/i.test(
     `${error?.code || ''} ${error?.name || ''} ${error?.message || ''}`

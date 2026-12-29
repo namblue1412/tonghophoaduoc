@@ -905,6 +905,13 @@ export const StoichiometryTable = ({
                       placeholder={massUnit === 'mg' ? '150.0' : '1.5000'}
                       className="w-full bg-amber-50 border border-amber-300 rounded-xl px-2.5 py-2 font-mono font-bold text-amber-950 focus:outline-none min-h-[44px]"
                     />
+                    {!row.actualMass && (row.plannedMass || row.plannedRatio) && (
+                      <span className="text-[10px] font-mono tabular-nums text-teal-800 block mt-0.5">
+                        Dự kiến mẫu:{' '}
+                        {row.plannedRatio ? `${formatDecimal(row.plannedRatio)} Eq` : ''}
+                        {row.plannedMass ? ` (~${formatDecimal(row.plannedMass)} ${row.plannedMassUnit || massUnit})` : ''}
+                      </span>
+                    )}
                   </div>
 
                   <div>
@@ -1054,6 +1061,13 @@ export const StoichiometryTable = ({
                         placeholder="CTHH"
                         className="w-full mt-1 bg-transparent border-0 border-b border-dashed border-slate-300 text-[11px] font-mono text-slate-500 px-1 py-0.5 focus:outline-none"
                       />
+                      {!row.actualMass && (row.plannedMass || row.plannedRatio) && (
+                        <span className="inline-block mt-1 text-[10px] font-mono tabular-nums bg-teal-50 text-teal-900 border border-teal-200 px-1.5 py-0.5 rounded">
+                          Dự kiến mẫu:{' '}
+                          {row.plannedRatio ? `${formatDecimal(row.plannedRatio)} Eq` : ''}
+                          {row.plannedMass ? ` · ~${formatDecimal(row.plannedMass)} ${row.plannedMassUnit || massUnit}` : ''}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-2.5 px-2 text-right">

@@ -1,5 +1,5 @@
 import { formatDecimal } from '../domain/display.js';
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   FlaskConical,
   Plus,
@@ -11,24 +11,38 @@ import {
   Trash2,
   RotateCcw,
   Eye,
-  AlertTriangle,
   CheckCircle2,
   Activity,
   Layers,
   Smartphone,
   Tablet,
-  Laptop
+  Laptop,
+  Pin,
+  RefreshCw,
+  FolderKanban
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { useAuth } from '../context/AuthContext';
 import { useDevice } from '../context/DeviceContext';
+import { computeLiveReactionSeconds } from '../domain/labWorkbench.js';
+import { TodayWorkbenchPanel } from '../components/TodayWorkbenchPanel.jsx';
+import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
 
 export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
   const {
     experiments,
     dataLoadState,
     trashedExperiments = [],
-    duplicateExperiment,
+    openTemplateBuilder,
+    protocolTemplates = [],
+    togglePinExperiment,
+    savingIdsSet,
+    openConflictDialog,
+    summaryCachedAt,
+    cloudReconciled,
+    cloudReconciledAt,
+    syncNow,
+    isSyncing,
     moveToTrash,
     restoreExperiment,
     permanentlyDeleteExperiment,
@@ -39,21 +53,44 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [groupBySeries, setGroupBySeries] = useState(false);
+  const [seriesFilter, setSeriesFilter] = useState('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
 
   const isTrashView = statusFilter === 'trash';
   const sourceList = isTrashView ? trashedExperiments : experiments;
 
+  const seriesOptions = useMemo(() => {
+    const map = new Map();
+    for (const exp of experiments) {
+      if (exp.seriesId && exp.seriesName && !map.has(exp.seriesId)) {
+        map.set(exp.seriesId, exp.seriesName);
+      }
+    }
+    return [...map.entries()];
+  }, [experiments]);
+
   // Filtered experiments
   const filtered = sourceList.filter((exp) => {
+    const q = searchTerm.toLowerCase();
     const matchesSearch =
-      (exp.title || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (exp.code || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (exp.researcher || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (exp.creatorName || '').toLowerCase().includes(searchTerm.toLowerCase());
+      (exp.title || '').toLowerCase().includes(q) ||
+      (exp.code || '').toLowerCase().includes(q) ||
+      (exp.projectName || '').toLowerCase().includes(q) ||
+      (exp.seriesName || '').toLowerCase().includes(q) ||
+      (exp.conditionLabel || '').toLowerCase().includes(q) ||
+      (exp.researcher || '').toLowerCase().includes(q) ||
+      (exp.creatorName || '').toLowerCase().includes(q);
 
     if (isTrashView) return matchesSearch;
     const matchesStatus = statusFilter === 'all' || exp.status === statusFilter;
-    return matchesSearch && matchesStatus;
+    const matchesSeries = seriesFilter === 'all' || exp.seriesId === seriesFilter;
+    return matchesSearch && matchesStatus && matchesSeries;
   });
 
   // Calculate quick stats
@@ -166,15 +203,29 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             </p>
           </div>
 
-          <button
-            onClick={onOpenNewModal}
-            className={`bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-bold px-5 py-3 rounded-2xl shadow-md flex items-center justify-center gap-2 transition-all transform active:scale-95 cursor-pointer min-h-[46px] flex-shrink-0 ${
-              isIPhone ? 'w-full' : ''
-            }`}
-          >
-            <Plus className="w-5 h-5" />
-            <span>Tạo Thí Nghiệm Mới</span>
-          </button>
+          <div className={`flex flex-wrap items-center gap-2.5 flex-shrink-0 ${isIPhone ? 'w-full' : ''}`}>
+            <button
+              type="button"
+              onClick={() => openTemplateBuilder(experiments[0]?.id || null)}
+              className={`bg-slate-800 hover:bg-slate-700 text-teal-200 border border-slate-700 font-bold px-4 py-3 rounded-2xl shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[46px] text-xs sm:text-sm ${
+                isIPhone ? 'flex-1' : ''
+              }`}
+              title="Tạo lần chạy mới từ mẫu quy trình hoặc tạo loạt A/B/C so sánh biến"
+            >
+              <Copy className="w-4 h-4 text-teal-400" />
+              <span>Từ mẫu / Loạt A-B-C{protocolTemplates.length > 0 ? ` (${protocolTemplates.length})` : ''}</span>
+            </button>
+
+            <button
+              onClick={onOpenNewModal}
+              className={`bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-bold px-5 py-3 rounded-2xl shadow-md flex items-center justify-center gap-2 transition-all transform active:scale-95 cursor-pointer min-h-[46px] text-xs sm:text-sm ${
+                isIPhone ? 'flex-1' : ''
+              }`}
+            >
+              <Plus className="w-5 h-5" />
+              <span>Tạo Thí Nghiệm Mới</span>
+            </button>
+          </div>
         </div>
 
         {/* Unified Laboratory Metric Instrument Bar */}
@@ -222,36 +273,71 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
         </div>
       </div>
 
-      {/* Scope Filter & Search Toolbar */}
+      {/* TODAY IN THE LAB OPERATIONAL WORKBENCH (P0) */}
+      {!isTrashView && (
+        <TodayWorkbenchPanel onOpenExperimentAction={onSelectExperiment} />
+      )}
+
+      {/* Scope Filter, Fast Account List Freshness & Search Toolbar */}
       <div className="bg-white p-3.5 sm:p-4 rounded-2xl shadow-sm border border-slate-200 space-y-3">
-        {/* User Identity Banner */}
+        {/* User Identity & Fast Summary Cache / Cloud Reconciliation Timestamp */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center font-bold text-xs uppercase shadow-xs flex-shrink-0">
               {(currentUser?.displayName || currentUser?.email || 'U')[0]}
             </div>
-            <div>
-              <div className="text-xs font-bold text-slate-800 flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-800 flex flex-wrap items-center gap-2">
                 <span>{currentUser?.displayName || 'Nghiên cứu viên'}</span>
                 {currentUser?.studentId && (
-                  <span className="text-[10px] bg-teal-50 text-teal-700 font-mono font-bold px-2 py-0.5 rounded-full border border-teal-200">
+                  <span className="text-[10px] bg-teal-50 text-teal-800 font-mono font-bold px-2 py-0.5 rounded-full border border-teal-200">
                     MSSV: {currentUser.studentId}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400">
-                {currentUser?.email || 'Danh sách thí nghiệm cá nhân'}
+              <p className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
+                {cloudReconciled && cloudReconciledAt
+                  ? `Đã đối chiếu đám mây lúc ${cloudReconciledAt.toLocaleTimeString('vi-VN')}`
+                  : summaryCachedAt
+                  ? `Mở nhanh danh sách lưu lúc ${new Date(summaryCachedAt).toLocaleTimeString('vi-VN')} · Đang đối chiếu cloud…`
+                  : currentUser?.email || 'Danh sách thí nghiệm cá nhân'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!isTrashView && (
+              <button
+                type="button"
+                onClick={() => setGroupBySeries((v) => !v)}
+                className={`text-xs font-bold px-3 py-1.5 rounded-xl border flex items-center gap-1.5 min-h-[38px] transition-colors cursor-pointer ${
+                  groupBySeries
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <FolderKanban className="w-3.5 h-3.5" />
+                <span>Gom theo Loạt</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void syncNow?.()}
+              disabled={isSyncing}
+              className="text-xs font-semibold px-3 py-1.5 rounded-xl border bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 flex items-center gap-1.5 min-h-[38px] cursor-pointer"
+              title="Đối chiếu dữ liệu mới nhất với đám mây"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-teal-700' : 'text-slate-500'}`} />
+              <span>Đối chiếu</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className={`text-xs font-semibold px-3 py-1.5 rounded-xl border transition-colors cursor-pointer ${
+              className={`text-xs font-semibold px-3 py-1.5 rounded-xl border min-h-[38px] transition-colors cursor-pointer ${
                 !isTrashView
-                  ? 'bg-teal-50 text-teal-800 border-teal-200'
+                  ? 'bg-teal-50 text-teal-900 border-teal-200'
                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
               }`}
             >
@@ -261,11 +347,11 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             <button
               type="button"
               onClick={() => setStatusFilter(isTrashView ? 'all' : 'trash')}
-              className={`text-xs font-bold px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`text-xs font-bold px-3 py-1.5 rounded-xl border flex items-center gap-1.5 min-h-[38px] transition-colors cursor-pointer ${
                 isTrashView
                   ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
                   : trashedExperiments.length > 0
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                  ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
               }`}
               title="Mở thùng rác để xem hoặc khôi phục dự án đã xóa"
@@ -282,20 +368,38 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             isIPhone ? 'flex-col' : 'flex-row items-center justify-between'
           } gap-3`}
         >
-          {/* Search Input */}
-          <div className={`relative ${isIPhone ? 'w-full' : isIPad ? 'w-72' : 'w-96'}`}>
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={
-                isTrashView
-                  ? 'Tìm dự án trong thùng rác...'
-                  : 'Tìm theo mã, tên phản ứng...'
-              }
-              className="w-full bg-slate-50 border border-slate-200 focus:border-teal-600 rounded-xl pl-10 pr-3 py-2 text-xs sm:text-sm focus:outline-none min-h-[42px]"
-            />
+          {/* Search Input + Series Filter */}
+          <div className={`flex flex-wrap items-center gap-2 ${isIPhone ? 'w-full' : ''}`}>
+            <div className={`relative ${isIPhone ? 'w-full' : isIPad ? 'w-64' : 'w-80'}`}>
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder={
+                  isTrashView
+                    ? 'Tìm dự án trong thùng rác...'
+                    : 'Tìm theo mã, tên, dự án, loạt...'
+                }
+                className="w-full bg-slate-50 border border-slate-200 focus:border-teal-600 rounded-xl pl-10 pr-3 py-2 text-xs sm:text-sm focus:outline-none min-h-[42px]"
+              />
+            </div>
+
+            {!isTrashView && seriesOptions.length > 0 && (
+              <select
+                value={seriesFilter}
+                onChange={(e) => setSeriesFilter(e.target.value)}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 min-h-[42px]"
+                title="Lọc theo loạt phản ứng"
+              >
+                <option value="all">Tất cả loạt ({seriesOptions.length})</option>
+                {seriesOptions.map(([sid, sname]) => (
+                  <option key={sid} value={sid}>
+                    Loạt: {sname}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           {/* Status Filter Buttons + Trash Tab */}
@@ -376,14 +480,10 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
         </div>
       )}
 
-      {/* Experiment Cards Grid - Device Adaptive: 1 col on iPhone, 2 cols on iPad, 3 cols on Mac */}
+      {/* Experiment Cards Grid (Flat or Grouped by Series) */}
       {dataLoadState !== 'ready' && !filtered.length ? <p role="status" className="text-center p-8 text-slate-600">{dataLoadState === 'error' ? 'Chưa tải được danh sách thí nghiệm. Hãy thử tải lại dữ liệu bằng nút phía trên.' : 'Đang tải danh sách thí nghiệm…'}</p> : filtered.length > 0 ? (
-        <div
-          className={`grid gap-4 sm:gap-5 ${
-            isIPhone ? 'grid-cols-1' : isIPad ? 'grid-cols-2' : 'grid-cols-3'
-          }`}
-        >
-          {filtered.map((exp) => {
+        (() => {
+          const renderCard = (exp) => {
             const activeReagents = (exp.stoichiometry || []).filter(
               (r) => r.type !== 'base_acid' && r.type !== 'solvent'
             );
@@ -394,8 +494,11 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             const scaleMmol =
               expMoleUnit === 'mmol' ? limitingMolesVal : limitingMolesVal * 1000;
             const yieldPct = exp.columnAndYield?.eppendorfYield?.yieldPercent;
-            const stirringTime = exp.reactionTimer?.totalSeconds || 0;
-            const tlcCount = exp.tlcTimeline?.length || 0;
+            const stirringTime = computeLiveReactionSeconds(exp.reactionTimer, nowMs);
+            const tlcCount =
+              typeof exp._cachedTlcCount === 'number'
+                ? exp._cachedTlcCount
+                : exp.tlcTimeline?.length || 0;
 
             return (
               <div
@@ -404,25 +507,39 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                 className={`bg-white rounded-2xl border shadow-sm hover:shadow-md transition-all p-4 sm:p-5 flex flex-col justify-between cursor-pointer group ${
                   isTrashView
                     ? 'border-rose-200 hover:border-rose-400 bg-rose-50/20'
+                    : exp.pinned
+                    ? 'border-teal-400 bg-teal-50/20'
                     : 'border-slate-200 hover:border-teal-400'
                 }`}
               >
                 <div>
-                  {/* Top Bar: Code + Date + Status */}
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <span
-                      className={`font-mono tabular-nums font-bold text-xs px-2.5 py-1 rounded-lg border ${
-                        isTrashView
-                          ? 'bg-rose-50 text-rose-800 border-rose-200'
-                          : 'bg-teal-50 text-teal-800 border-teal-200'
-                      }`}
-                    >
-                      {exp.code || 'EXP'}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-slate-400 font-mono tabular-nums">
-                        {exp.date}
+                  {/* Top Bar: Code + Status + Sync Status */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono tabular-nums font-bold text-xs px-2.5 py-1 rounded-lg border ${
+                          isTrashView
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : 'bg-teal-50 text-teal-900 border-teal-200'
+                        }`}
+                      >
+                        {exp.code || 'EXP'}
                       </span>
+                      {exp.templateSource?.version && (
+                        <span className="text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded">
+                          Mẫu v{exp.templateSource.version}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!isTrashView && (
+                        <ExperimentSyncBadge
+                          experiment={exp}
+                          isSavingNow={savingIdsSet?.has(exp.id)}
+                          onOpenConflict={openConflictDialog}
+                          compact
+                        />
+                      )}
                       {isTrashView ? (
                         <span className="bg-rose-100 text-rose-800 text-[11px] px-2.5 py-1 rounded-full font-bold border border-rose-300 whitespace-nowrap">
                           Trong thùng rác
@@ -438,25 +555,46 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                     {exp.title || 'Thí nghiệm chưa đặt tên'}
                   </h3>
 
-                  {/* Researcher & Lab Room */}
+                  {/* Project / Series / Variable Condition Tags */}
+                  {(exp.projectName || exp.seriesName || exp.conditionLabel) && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      {exp.projectName && (
+                        <span className="text-[11px] font-semibold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md">
+                          {exp.projectName}
+                        </span>
+                      )}
+                      {exp.seriesName && (
+                        <span className="text-[11px] font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200 px-2 py-0.5 rounded-md">
+                          Loạt: {exp.seriesName}
+                        </span>
+                      )}
+                      {exp.conditionLabel && (
+                        <span className="text-[11px] font-bold bg-teal-50 text-teal-900 border border-teal-200 px-2 py-0.5 rounded-md">
+                          {exp.conditionLabel}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Researcher, Date & Lab Room */}
                   <div className="flex items-center justify-between text-xs text-slate-500 mt-2">
                     <div className="flex items-center gap-1.5 truncate">
                       <User className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
                       <span className="truncate">{exp.researcher || 'Nghiên cứu viên'}</span>
                     </div>
                     {exp.trashedAt && isTrashView ? (
-                      <span className="text-[11px] text-rose-600 font-medium truncate ml-2">
+                      <span className="text-[11px] text-rose-700 font-medium truncate ml-2">
                         Xóa lúc: {formatTrashDate(exp.trashedAt)}
                       </span>
-                    ) : exp.labRoom ? (
-                      <span className="text-[11px] text-slate-400 truncate ml-2">
-                        {exp.labRoom}
+                    ) : (
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400 ml-2">
+                        {exp.date}
                       </span>
-                    ) : null}
+                    )}
                   </div>
 
                   {/* Chemistry Key Indicators */}
-                  <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs">
+                  <div className="mt-3.5 pt-3 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs">
                     <div className="bg-slate-50 p-2.5 rounded-xl">
                       <span className="text-slate-400 text-[11px] block">Chất giới hạn:</span>
                       <span className="font-semibold text-slate-800 truncate block">
@@ -478,17 +616,17 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                 {/* Bottom Bar: Stats & Quick Actions */}
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs gap-2">
                   <div className="flex items-center gap-3 text-slate-500">
-                    <span className="flex items-center gap-1" title="Tổng thời gian khuấy">
+                    <span className="flex items-center gap-1 font-mono tabular-nums" title="Tổng thời gian khuấy">
                       <Clock className="w-3.5 h-3.5 text-slate-400" />
                       {formatSecondsToHours(stirringTime)}
                     </span>
-                    <span className="flex items-center gap-1" title="Số bản sắc ký">
+                    <span className="flex items-center gap-1 font-mono tabular-nums" title="Số bản sắc ký">
                       <Layers className="w-3.5 h-3.5 text-slate-400" />
                       {tlcCount} TLC
                     </span>
                     {yieldPct ? (
                       <span
-                        className="flex items-center gap-1 text-emerald-600 font-bold font-mono tabular-nums"
+                        className="flex items-center gap-1 text-emerald-700 font-bold font-mono tabular-nums"
                         title="Hiệu suất"
                       >
                         <Award className="w-3.5 h-3.5" />
@@ -499,7 +637,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
 
                   {/* Action Buttons: Normal View vs Trash View */}
                   <div
-                    className="flex items-center gap-1.5"
+                    className="flex items-center gap-1"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {isTrashView ? (
@@ -507,7 +645,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                         <button
                           type="button"
                           onClick={() => onSelectExperiment(exp.id)}
-                          className="px-2.5 py-1.5 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl font-semibold transition-colors min-h-[36px] flex items-center gap-1 cursor-pointer"
+                          className="px-2.5 py-1.5 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl font-semibold transition-colors min-h-[40px] flex items-center gap-1 cursor-pointer"
                           title="Xem chi tiết nội dung dự án"
                         >
                           <Eye className="w-3.5 h-3.5" />
@@ -516,7 +654,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                         <button
                           type="button"
                           onClick={() => restoreExperiment(exp.id)}
-                          className="px-2.5 py-1.5 text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl font-bold transition-colors min-h-[36px] flex items-center gap-1 cursor-pointer"
+                          className="px-2.5 py-1.5 text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl font-bold transition-colors min-h-[40px] flex items-center gap-1 cursor-pointer"
                           title="Khôi phục dự án về danh sách chính"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -533,7 +671,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                               permanentlyDeleteExperiment(exp.id);
                             }
                           }}
-                          className="p-2 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer"
+                          className="p-2 text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
                           title="Xóa hoàn toàn khỏi cơ sở dữ liệu"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -543,9 +681,21 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                       <>
                         <button
                           type="button"
-                          onClick={() => duplicateExperiment(exp.id)}
-                          className="p-2 text-teal-700 hover:bg-teal-50 rounded-xl transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer"
-                          title="Nhân bản thí nghiệm"
+                          onClick={() => togglePinExperiment(exp.id)}
+                          className={`p-2 rounded-xl transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer ${
+                            exp.pinned
+                              ? 'bg-teal-600 text-white'
+                              : 'text-slate-500 hover:bg-slate-100 hover:text-teal-700'
+                          }`}
+                          title={exp.pinned ? 'Bỏ ghim khỏi Hôm nay ở lab' : 'Ghim lên Hôm nay ở lab'}
+                        >
+                          <Pin className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openTemplateBuilder(exp.id)}
+                          className="p-2 text-teal-800 hover:bg-teal-50 rounded-xl transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                          title="Tạo lần chạy mới / Loạt A-B-C từ phản ứng này"
                         >
                           <Copy className="w-4 h-4" />
                         </button>
@@ -560,7 +710,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                               moveToTrash(exp.id);
                             }
                           }}
-                          className="p-2 text-rose-700 hover:bg-rose-50 rounded-xl transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer"
+                          className="p-2 text-rose-700 hover:bg-rose-50 rounded-xl transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
                           title="Chuyển vào thùng rác"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -571,8 +721,71 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                 </div>
               </div>
             );
-          })}
-        </div>
+          };
+
+          if (groupBySeries && !isTrashView) {
+            const grouped = new Map();
+            for (const exp of filtered) {
+              const key = exp.seriesId || '__ungrouped__';
+              const title = exp.seriesName || 'Phản ứng độc lập (chưa gắn loạt)';
+              if (!grouped.has(key)) grouped.set(key, { key, title, projectName: exp.projectName || '', items: [] });
+              grouped.get(key).items.push(exp);
+            }
+            return (
+              <div className="space-y-6">
+                {[...grouped.values()].map((grp) => (
+                  <section key={grp.key} className="bg-white/70 border border-slate-200 rounded-3xl p-4 sm:p-5 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                            {grp.title}
+                          </h3>
+                          <span className="text-xs font-mono tabular-nums bg-indigo-50 text-indigo-900 border border-indigo-200 px-2 py-0.5 rounded-full font-bold">
+                            {grp.items.length} lần chạy
+                          </span>
+                          {grp.projectName && (
+                            <span className="text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md font-semibold">
+                              Dự án: {grp.projectName}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {grp.items[0] && (
+                        <button
+                          type="button"
+                          onClick={() => openTemplateBuilder(grp.items[0].id)}
+                          className="text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2 rounded-xl flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>+ Thêm mẻ vào loạt này</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      className={`grid gap-4 sm:gap-5 ${
+                        isIPhone ? 'grid-cols-1' : isIPad ? 'grid-cols-2' : 'grid-cols-3'
+                      }`}
+                    >
+                      {grp.items.map(renderCard)}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            );
+          }
+
+          return (
+            <div
+              className={`grid gap-4 sm:gap-5 ${
+                isIPhone ? 'grid-cols-1' : isIPad ? 'grid-cols-2' : 'grid-cols-3'
+              }`}
+            >
+              {filtered.map(renderCard)}
+            </div>
+          );
+        })()
       ) : (
         <div className="text-center py-16 bg-white rounded-3xl border border-slate-200 shadow-sm">
           {isTrashView ? (

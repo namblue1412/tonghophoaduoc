@@ -52,7 +52,16 @@ const formatTlcTimestamp = (isoStr) => {
   return d.toLocaleString('vi-VN', { timeZoneName: 'short' });
 };
 
-export const TLCTracker = ({ experimentId, tlcList = [], onChange, currentTimerSeconds = 0 }) => {
+export const TLCTracker = ({
+  experimentId,
+  experimentCode = '',
+  experimentTitle = '',
+  autoOpenTrigger = null,
+  onAutoOpenHandled,
+  tlcList = [],
+  onChange,
+  currentTimerSeconds = 0
+}) => {
   const { uploadImage } = useExperiment();
   const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'tlc', true);
   const sortedTlcList = sortReactionTlcNewestFirst(tlcList);
@@ -402,9 +411,18 @@ export const TLCTracker = ({ experimentId, tlcList = [], onChange, currentTimerS
     }
   };
 
+  // Auto-open Add TLC Modal when launched in 1 tap from "Hôm nay ở lab"
+  const handleOpenAddModalRef = useRef();
+  useEffect(() => {
+    if (!autoOpenTrigger) return;
+    handleOpenAddModalRef.current?.();
+    onAutoOpenHandled?.();
+  }, [autoOpenTrigger]);
+
   // Keyboard shortcut handlers: Esc to close, Enter to save
   const handleSaveTLCRef = useRef();
   handleSaveTLCRef.current = handleSaveTLC;
+  handleOpenAddModalRef.current = handleOpenAddModal;
 
   useDialogKeys({
     active: modalOpen || !!lightboxData,
@@ -817,25 +835,34 @@ export const TLCTracker = ({ experimentId, tlcList = [], onChange, currentTimerS
             onClick={handleCloseModal}
           />
           <div className="relative z-10 bg-white w-full flex-1 sm:flex-initial sm:h-auto sm:max-h-[90vh] sm:max-w-xl rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-white flex-shrink-0">
+            {/* Modal Header with Mandatory Reaction Code Ribbon */}
+            <div className="bg-slate-900 text-white px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2.5 flex-shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl flex-shrink-0">
+                <div className="p-2 bg-sky-600 text-white rounded-xl flex-shrink-0">
                   <Camera className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-bold text-base text-slate-900 truncate">
-                    {editingPlateId ? 'Chỉnh Sửa Bản Mỏng TLC' : 'Thêm Bản Mỏng TLC'}
+                  {experimentCode && (
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-500 text-slate-950 px-2 py-0.5 rounded-md flex-shrink-0">
+                        {experimentCode}
+                      </span>
+                      {experimentTitle && (
+                        <span className="text-[11px] text-teal-200 font-medium truncate">
+                          {experimentTitle}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <h3 className="font-bold text-sm sm:text-base text-white truncate">
+                    {editingPlateId ? 'Chỉnh Sửa Bản Mỏng TLC' : 'Thêm Bản Mỏng TLC Phản Ứng'}
                   </h3>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    Thời điểm, hệ dung môi, vết Rf & 3 ảnh
-                  </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={handleCloseModal}
-                className="bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-600 px-3 py-2 rounded-xl min-h-[42px] flex items-center gap-1 font-bold text-xs cursor-pointer flex-shrink-0"
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white px-3 py-2 rounded-xl min-h-[44px] flex items-center gap-1 font-bold text-xs cursor-pointer flex-shrink-0"
                 title="Đóng (Esc)"
               >
                 <span>Đóng</span>
