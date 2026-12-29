@@ -1,15 +1,14 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   FlaskConical,
   Plus,
   Trash2,
   CheckCircle2,
   Circle,
-  Sparkles,
-  ChevronDown,
-  ChevronUp,
-  AlertCircle
+  Sparkles
 } from 'lucide-react';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
+import { CollapseToggleButton } from './CollapseToggleButton';
 
 const COMMON_PRESETS = [
   { name: 'Bình cầu 2 cổ 100 mL', quantity: 1, notes: 'Sấy khô 110°C' },
@@ -28,10 +27,11 @@ const COMMON_PRESETS = [
 ];
 
 export const ApparatusPreparation = ({
+  experimentId,
   equipment = [],
   onChange
 }) => {
-  const [isExpanded, setIsExpanded] = useState(true);
+  const [isExpanded, , toggleExpanded] = usePersistedCollapse(experimentId, 'apparatus', true);
 
   // Safe list
   const list = Array.isArray(equipment) ? equipment : [];
@@ -96,7 +96,10 @@ export const ApparatusPreparation = ({
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print">
       {/* Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex items-start sm:items-center justify-between gap-2.5">
-        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div
+          onClick={toggleExpanded}
+          className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer select-none"
+        >
           <div className="p-2 sm:p-2.5 bg-teal-600 rounded-2xl shadow-md text-white flex-shrink-0 mt-0.5 sm:mt-0">
             <FlaskConical className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
           </div>
@@ -117,24 +120,23 @@ export const ApparatusPreparation = ({
 
         {/* Header Action Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 no-print flex-shrink-0">
-          {totalCount > 0 && (
+          {isExpanded && totalCount > 0 && (
             <button
               type="button"
               onClick={toggleCheckAll}
-              className="text-[11px] sm:text-xs bg-teal-800/60 hover:bg-teal-700 text-teal-100 px-2.5 sm:px-3 py-1.5 rounded-xl border border-teal-600/40 transition-colors font-semibold min-h-[36px] sm:min-h-[38px] cursor-pointer whitespace-nowrap"
+              className="text-[11px] sm:text-xs bg-teal-800/60 hover:bg-teal-700 text-teal-100 px-2.5 sm:px-3 py-1.5 rounded-xl border border-teal-600/40 transition-colors font-semibold min-h-[44px] cursor-pointer whitespace-nowrap"
             >
               {completedCount === totalCount ? 'Bỏ chọn' : 'Chọn hết'}
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="p-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-xl transition-colors min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] flex items-center justify-center cursor-pointer"
-            title={isExpanded ? 'Thu gọn' : 'Mở rộng'}
-          >
-            {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </button>
+          <CollapseToggleButton
+            isOpen={isExpanded}
+            onToggle={toggleExpanded}
+            controlsId="panel-apparatus"
+            label="Mục 0. Chuẩn bị Dụng cụ & Thiết bị"
+            variant="dark"
+          />
         </div>
       </div>
 
@@ -149,7 +151,7 @@ export const ApparatusPreparation = ({
       )}
 
       {isExpanded && (
-        <div className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
+        <div id="panel-apparatus" className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
           {/* Quick-add presets chips (Swipeable single row on mobile, wrap on desktop) */}
           <div className="no-print space-y-1.5 bg-teal-50/50 p-2.5 sm:p-3 rounded-2xl border border-teal-100">
             <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-bold text-teal-900">

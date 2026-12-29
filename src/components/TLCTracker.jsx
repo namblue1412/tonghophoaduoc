@@ -25,6 +25,9 @@ import {
 import { useExperiment } from '../context/ExperimentContext';
 import { downloadTlcZip } from '../services/downloads.js';
 import { rfValue } from '../domain/chemistry.js';
+import { sortReactionTlcNewestFirst } from '../domain/tlcSort.js';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
+import { CollapseToggleButton } from './CollapseToggleButton';
 import { parseDecimal } from './StoichiometryTable';
 
 const toLocalDatetimeInput = (isoStr) => {
@@ -49,8 +52,10 @@ const formatTlcTimestamp = (isoStr) => {
   return d.toLocaleString('vi-VN', { timeZoneName: 'short' });
 };
 
-export const TLCTracker = ({ tlcList = [], onChange, currentTimerSeconds = 0 }) => {
+export const TLCTracker = ({ experimentId, tlcList = [], onChange, currentTimerSeconds = 0 }) => {
   const { uploadImage } = useExperiment();
+  const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'tlc', true);
+  const sortedTlcList = sortReactionTlcNewestFirst(tlcList);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingPlateId, setEditingPlateId] = useState(null);
   
@@ -469,7 +474,10 @@ export const TLCTracker = ({ tlcList = [], onChange, currentTimerSeconds = 0 }) 
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print">
       {/* Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div
+          onClick={toggleMainOpen}
+          className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer select-none"
+        >
           <div className="p-2 sm:p-2.5 bg-sky-600 rounded-2xl shadow-md text-white flex-shrink-0 mt-0.5 sm:mt-0">
             <Layers className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
           </div>
@@ -479,8 +487,13 @@ export const TLCTracker = ({ tlcList = [], onChange, currentTimerSeconds = 0 }) 
                 3. Sắc Ký Lớp Mỏng
               </h2>
               <span className="text-[11px] sm:text-xs bg-sky-500/20 text-sky-300 border border-sky-400/40 px-2 py-0.5 rounded-full font-mono tabular-nums font-semibold whitespace-nowrap flex-shrink-0">
-                {tlcList.length} bản mỏng
+                {sortedTlcList.length} bản mỏng
               </span>
+              {sortedTlcList.length > 1 && (
+                <span className="text-[11px] bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-full font-medium whitespace-nowrap flex-shrink-0">
+                  Mới nhất ➔ Cũ nhất
+                </span>
+              )}
             </div>
             <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-1 sm:line-clamp-none">
               Theo dõi tiến trình phản ứng (UV 254 nm, UV 365 nm, Thuốc thử)
@@ -488,22 +501,47 @@ export const TLCTracker = ({ tlcList = [], onChange, currentTimerSeconds = 0 }) 
           </div>
         </div>
 
-        {/* Add TLC Button */}
-        <button
-          type="button"
-          onClick={handleOpenAddModal}
-          className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-3 rounded-2xl flex items-center justify-center gap-2 transition-all shadow-md cursor-pointer no-print min-h-[48px] w-full sm:w-auto"
-        >
-          <Camera className="w-4 h-4" />
-          <span>+ Thêm Bản Mỏng TLC</span>
-        </button>
+        {/* Add TLC Button + Collapse Toggle */}
+        <div className="flex items-center gap-2 no-print flex-shrink-0 ml-auto">
+          {isMainOpen && (
+            <button
+              type="button"
+              onClick={handleOpenAddModal}
+              className="hidden sm:flex bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-2xl items-center justify-center gap-2 transition-all shadow-md cursor-pointer min-h-[44px]"
+            >
+              <Camera className="w-4 h-4" />
+              <span>+ Thêm Bản Mỏng TLC</span>
+            </button>
+          )}
+
+          <CollapseToggleButton
+            isOpen={isMainOpen}
+            onToggle={toggleMainOpen}
+            controlsId="panel-tlc"
+            label="Mục 3. Sắc Ký Lớp Mỏng"
+            variant="dark"
+          />
+        </div>
+
+        {isMainOpen && (
+          <button
+            type="button"
+            onClick={handleOpenAddModal}
+            className="flex sm:hidden bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold px-4 py-3 rounded-2xl items-center justify-center gap-2 transition-all shadow-md cursor-pointer no-print min-h-[48px] w-full"
+          >
+            <Camera className="w-4 h-4" />
+            <span>+ Thêm Bản Mỏng TLC</span>
+          </button>
+        )}
       </div>
 
-      {/* Timeline Gallery */}
-      <div className="p-4 sm:p-6">
-        {tlcList && tlcList.length > 0 ? (
+      {/* Timeline Gallery (Sorted Newest -> Oldest) */}
+      {isMainOpen && (
+      <div id="panel-tlc" className="p-4 sm:p-6">
+        {sortedTlcList.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {tlcList.map((plate) => {
+            {sortedTlcList.map((plate, displayIndex) => {
+              const isNewestPlate = displayIndex === 0 && sortedTlcList.length > 1;
               const img254 = plate.images ? plate.images.uv254 || null : plate.imageUrl || null;
               const img365 = plate.images?.uv365 || null;
               const imgReagent = plate.images?.reagent || null;
@@ -524,12 +562,17 @@ export const TLCTracker = ({ tlcList = [], onChange, currentTimerSeconds = 0 }) 
                   {/* Plate Header Bar */}
                   <div className="p-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <span className="bg-indigo-600 text-white text-xs font-bold px-2.5 py-1 rounded-xl font-mono flex items-center gap-1 shadow-sm flex-shrink-0">
+                      <span className="bg-indigo-600 text-white text-xs font-bold px-2.5 py-1 rounded-xl font-mono tabular-nums flex items-center gap-1 shadow-sm flex-shrink-0">
                         <Clock className="w-3.5 h-3.5" /> {plate.timeFormatted || `${formatDecimal(plate.minute)}m`}
                       </span>
+                      {isNewestPlate && (
+                        <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-lg flex-shrink-0">
+                          Mới nhất
+                        </span>
+                      )}
                       {plate.timestamp && (
                         <span
-                          className="text-[11px] text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-lg font-mono flex items-center gap-1 whitespace-nowrap"
+                          className="text-[11px] text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-lg font-mono tabular-nums flex items-center gap-1 whitespace-nowrap"
                           title="Giờ & ngày chụp bản sắc ký"
                         >
                           <Calendar className="w-3 h-3 text-indigo-500 flex-shrink-0" />
@@ -764,6 +807,7 @@ export const TLCTracker = ({ tlcList = [], onChange, currentTimerSeconds = 0 }) 
           </div>
         )}
       </div>
+      )}
 
       {/* ADD TLC MODAL - FULL SCREEN MOBILE SHEET DIALOG WITH SMOOTH TOUCH SCROLL */}
       {modalOpen && (

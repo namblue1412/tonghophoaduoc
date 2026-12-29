@@ -1,6 +1,8 @@
 import { DecimalInput } from './DecimalInput.jsx';
 import { formatDecimal } from '../domain/display.js';
 import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, FlaskConical } from 'lucide-react';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse.js';
 import initRDKit from '@rdkit/rdkit';
 import wasmUrl from '@rdkit/rdkit/RDKit_minimal.wasm?url';
 import { columnEstimate, convertConcentration, decimal, displayToMol, molToDisplay, solutionMoles } from '../domain/chemistry.js';
@@ -17,6 +19,7 @@ const emptyAnalysis = () => ({ kind: '', sampleId: '', method: '', expected: '',
 const TABS = ['Cấu trúc & tỷ lượng', 'Dung dịch', 'Định danh sản phẩm', 'Thiết kế cột', 'GHS / SDS'];
 
 export function MedChemTools({ experiment, onChange }) {
+  const [isOpen, , toggleOpen] = usePersistedCollapse(experiment?.id, 'medchemTools', false);
   const [tab, setTab] = useState(0);
   const [smiles, setSmiles] = useState(experiment.targetMolecule?.smiles || '');
   const [structure, setStructure] = useState(null);
@@ -73,9 +76,32 @@ export function MedChemTools({ experiment, onChange }) {
     if (generation.current === session) setAnalysis((prev) => ({ ...prev, attachments: [...prev.attachments, ...attachments].slice(0, 5) }));
   }
   const disabled = !!experiment.inTrash;
-  return <details className="medchem-tools bg-white rounded-2xl border no-print">
-    <summary className="cursor-pointer p-4 sm:p-6 font-bold text-slate-700">Công cụ chuyên môn Hóa Dược <span className="font-normal text-sm">· Tùy chọn</span></summary>
-    <section className="px-4 pb-4 sm:px-6 sm:pb-6 space-y-4">
+  return (
+    <div className="medchem-tools bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden no-print">
+      <h2 className="m-0">
+        <button
+          type="button"
+          onClick={toggleOpen}
+          aria-expanded={isOpen}
+          aria-controls="panel-medchem-tools"
+          className="w-full cursor-pointer p-4 sm:px-6 sm:py-4 font-bold text-slate-800 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3 text-left min-h-[52px]"
+        >
+          <span className="flex flex-wrap items-center gap-2 text-sm sm:text-base">
+            <FlaskConical className="w-4 h-4 text-teal-600 flex-shrink-0" />
+            <span>Công cụ chuyên môn Hóa Dược</span>
+            <span className="font-normal text-xs sm:text-sm text-slate-500">· Tùy chọn</span>
+          </span>
+          <span className="p-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-600 flex items-center justify-center flex-shrink-0">
+            <ChevronDown
+              className={`w-4 h-4 motion-safe:transition-transform motion-safe:duration-200 ${
+                isOpen ? 'rotate-0' : '-rotate-90'
+              }`}
+            />
+          </span>
+        </button>
+      </h2>
+      {isOpen && (
+        <section id="panel-medchem-tools" className="px-4 pb-4 sm:px-6 sm:pb-6 pt-1 border-t border-slate-100 space-y-4">
     <p className="text-sm text-slate-500">Nhập khi cần sử dụng. Kết quả chỉ được đưa vào thí nghiệm khi bạn bấm áp dụng hoặc lưu.</p>
     <div className="flex flex-wrap gap-2" role="tablist" aria-label="Công cụ chuyên môn">{TABS.map((title, index) => <button key={title} role="tab" aria-selected={tab === index} onClick={() => setTab(index)} className={`px-3 py-2 rounded-lg ${tab === index ? 'bg-teal-700 text-white' : 'bg-slate-100 text-slate-900'}`}>{title}</button>)}</div>
     {error && <p role="alert" className="text-rose-700">{error}</p>}
@@ -132,6 +158,8 @@ export function MedChemTools({ experiment, onChange }) {
         {(experiment.safetyRecords || []).map((record) => <article key={record.id} className="border p-3"><b>{record.name}</b><div className="grid sm:grid-cols-3 gap-2">{[['concentration', 'Nồng độ/dạng'], ['supplier', 'Nhà cung cấp'], ['sdsUrl', 'URL SDS đúng lô/dạng']].map(([key, label]) => <label key={key}>{label}<input className={fieldClass} value={record[key] || ''} onChange={(e) => onChange({ safetyRecords: experiment.safetyRecords.map((r) => r.id === record.id ? { ...r, [key]: e.target.value } : r) })} /></label>)}</div>{/^https:\/\//.test(record.sdsUrl || '') && <a target="_blank" rel="noreferrer" href={record.sdsUrl}>Mở SDS</a>}<button onClick={() => onChange({ safetyRecords: experiment.safetyRecords.filter((r) => r.id !== record.id) })}>Xóa tham chiếu</button></article>)}
       </>}
     </fieldset>
-    </section>
-  </details>;
+        </section>
+      )}
+    </div>
+  );
 }

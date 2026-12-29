@@ -23,8 +23,12 @@ import {
 
 import { duration } from '../domain/experiment.js';
 import { localDate } from '../domain/chemistry.js';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
+import { CollapseToggleButton } from './CollapseToggleButton';
 
-export const ReactionTimer = ({ timerData, onChange, experimentStatus, onStatusChange }) => {
+export const ReactionTimer = ({ experimentId, timerData, onChange, experimentStatus, onStatusChange }) => {
+  const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'timer', true);
+  const [isHistoryOpen, , toggleHistoryOpen] = usePersistedCollapse(experimentId, 'timer.history', true);
   const {
     status = 'idle', // 'idle' | 'running' | 'paused' | 'stopped'
     totalSeconds = 0,
@@ -396,22 +400,30 @@ export const ReactionTimer = ({ timerData, onChange, experimentStatus, onStatusC
     <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden card-print">
       {/* Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div
+          onClick={toggleMainOpen}
+          className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer select-none"
+        >
           <div className="p-2 sm:p-2.5 bg-emerald-600 rounded-2xl shadow-md text-white flex-shrink-0 mt-0.5 sm:mt-0">
             <Timer className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
-              2. Thời Gian Phản Ứng
-            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
+                2. Thời Gian Phản Ứng
+              </h2>
+              <span className="text-[11px] sm:text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2 py-0.5 rounded-full font-mono tabular-nums font-bold whitespace-nowrap flex-shrink-0">
+                {formatTime(grandTotalSeconds)}
+              </span>
+            </div>
             <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-1 sm:line-clamp-none">
               Theo dõi thời gian khuấy và lưu lịch sử các phiên phản ứng
             </p>
           </div>
         </div>
 
-        {/* Status Indicator */}
-        <div className="flex items-center gap-2 flex-shrink-0">
+        {/* Status Indicator + Collapse Toggle */}
+        <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
           {status === 'running' && (
             <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 animate-pulse whitespace-nowrap">
               <span className="w-2 h-2 rounded-full bg-emerald-400"></span> Đang đếm giờ
@@ -432,10 +444,19 @@ export const ReactionTimer = ({ timerData, onChange, experimentStatus, onStatusC
               Chưa bắt đầu
             </span>
           )}
+
+          <CollapseToggleButton
+            isOpen={isMainOpen}
+            onToggle={toggleMainOpen}
+            controlsId="panel-timer"
+            label="Mục 2. Thời Gian Phản Ứng"
+            variant="dark"
+          />
         </div>
       </div>
 
-      <div className="p-4 sm:p-6 space-y-6">
+      {isMainOpen && (
+      <div id="panel-timer" className="p-4 sm:p-6 space-y-6">
         {/* Main Big Digital Clock & Primary Lab Action Buttons */}
         <div className="bg-slate-900 rounded-2xl p-5 sm:p-7 text-white text-center shadow-inner relative overflow-hidden border border-slate-800">
           {/* Subtle grid background */}
@@ -571,26 +592,42 @@ export const ReactionTimer = ({ timerData, onChange, experimentStatus, onStatusC
         {/* Reaction Sessions History (Lịch sử các phiên khuấy) */}
         <div>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-            <div>
+            <div
+              onClick={toggleHistoryOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
                 <History className="w-4 h-4 text-indigo-600" />
                 Lịch sử các phiên khuấy ({safeIntervals.length})
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tổng cộng: <strong className="font-mono text-indigo-700 font-bold">{formatTime(effectiveTotalSeconds)}</strong> • Bạn có thể sửa giờ hoặc thêm/xoá phiên nếu quên bấm dừng
+                Tổng cộng: <strong className="font-mono tabular-nums text-indigo-700 font-bold">{formatTime(effectiveTotalSeconds)}</strong> • Bạn có thể sửa giờ hoặc thêm/xoá phiên nếu quên bấm dừng
               </p>
             </div>
 
-            {/* Button Add Manual Session */}
-            <button
-              type="button"
-              onClick={() => setIsAddModalOpen(true)}
-              className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer min-h-[38px]"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Thêm phiên thủ công</span>
-            </button>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {/* Button Add Manual Session */}
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(true)}
+                className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer min-h-[44px] no-print"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Thêm phiên thủ công</span>
+              </button>
+
+              <CollapseToggleButton
+                isOpen={isHistoryOpen}
+                onToggle={toggleHistoryOpen}
+                controlsId="panel-timer-history"
+                label="Lịch sử các phiên khuấy"
+                variant="light"
+              />
+            </div>
           </div>
+
+          {isHistoryOpen && (
+            <div id="panel-timer-history">
 
           {safeIntervals.length > 0 ? (
             <div className="space-y-2.5">
@@ -675,8 +712,11 @@ export const ReactionTimer = ({ timerData, onChange, experimentStatus, onStatusC
               </div>
             </div>
           )}
+            </div>
+          )}
         </div>
       </div>
+      )}
 
       {/* MODAL: CHỈNH SỬA PHIÊN KHUẤY (Điều chỉnh khi quên bấm dừng) */}
       {editingSession && (

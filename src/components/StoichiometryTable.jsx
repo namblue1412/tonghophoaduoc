@@ -16,11 +16,14 @@ import {
 } from 'lucide-react';
 import { useDevice } from '../context/DeviceContext';
 import { convertConcentration, decimal, rowAmount, displayToMol, molToDisplay } from '../domain/chemistry.js';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
+import { CollapseToggleButton } from './CollapseToggleButton';
 
 // Unified decimal parser supporting both comma ',' and dot '.'
 export const parseDecimal = decimal;
 
 export const StoichiometryTable = ({
+  experimentId,
   reagents = [],
   onChange,
   targetMolecule,
@@ -29,6 +32,11 @@ export const StoichiometryTable = ({
   onUnitsChange
 }) => {
   const { isIPhone, isIPad, isMac } = useDevice();
+  const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'stoichiometry', true);
+  const [isTargetOpen, , toggleTargetOpen] = usePersistedCollapse(experimentId, 'stoichiometry.target', true);
+  const [isReactantsOpen, , toggleReactantsOpen] = usePersistedCollapse(experimentId, 'stoichiometry.reactants', true);
+  const [isMediumOpen, , toggleMediumOpen] = usePersistedCollapse(experimentId, 'stoichiometry.medium', true);
+  const [isSolventOpen, , toggleSolventOpen] = usePersistedCollapse(experimentId, 'stoichiometry.solvent', true);
   const massUnit = units?.mass || 'g'; // 'g' | 'mg'
   const moleUnit = units?.mole || 'mol'; // 'mol' | 'mmol'
   const [unitToast, setUnitToast] = useState(null);
@@ -473,7 +481,10 @@ export const StoichiometryTable = ({
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print space-y-0">
       {/* Module Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div
+          onClick={toggleMainOpen}
+          className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer select-none"
+        >
           <div className="p-2 sm:p-2.5 bg-teal-600 rounded-2xl shadow-md text-white flex-shrink-0 mt-0.5 sm:mt-0">
             <Scale className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
           </div>
@@ -485,6 +496,11 @@ export const StoichiometryTable = ({
               <span className="text-[11px] sm:text-xs bg-teal-500/20 text-teal-300 border border-teal-400/40 px-2 py-0.5 rounded-full font-mono tabular-nums font-semibold whitespace-nowrap flex-shrink-0">
                 {activeReagents.length} chất tham gia
               </span>
+              {(mediumReagents.length > 0 || solventReagents.length > 0) && (
+                <span className="text-[11px] sm:text-xs bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-full font-mono tabular-nums font-semibold whitespace-nowrap flex-shrink-0">
+                  {mediumReagents.length + solventReagents.length} MT/DM
+                </span>
+              )}
             </div>
             <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-1 sm:line-clamp-none">
               Bảng tính số mol và tỉ lệ mol phản ứng (chuẩn hóa theo chất giới hạn)
@@ -492,155 +508,256 @@ export const StoichiometryTable = ({
           </div>
         </div>
 
-        {/* Unit Selector & Action Button */}
-        <div className="flex flex-wrap items-center gap-2 no-print w-full sm:w-auto justify-between sm:justify-end">
-          {/* Unit Toggle: g/mol vs mg/mmol */}
-          <div className="bg-slate-800/90 border border-slate-700 p-1 rounded-2xl flex items-center gap-1">
-            <span className="text-[11px] text-slate-400 font-semibold px-2">Đơn vị:</span>
-            <button
-              type="button"
-              onClick={() => toggleUnitScale('g', 'mol')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all min-h-[38px] cursor-pointer ${
-                massUnit === 'g'
-                  ? 'bg-indigo-600 text-white shadow-md'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              g / mol
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleUnitScale('mg', 'mmol')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all min-h-[38px] cursor-pointer ${
-                massUnit === 'mg'
-                  ? 'bg-emerald-600 text-white shadow-md'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              mg / mmol
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={autoScaleTheoreticalMass}
-            className="bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs px-3.5 py-2 rounded-2xl flex items-center gap-1.5 transition-all cursor-pointer font-bold border border-indigo-400/30 min-h-[44px]"
-            title="Tính khối lượng lý thuyết từ tỉ lệ mol"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
-            <span>Tính m theo tỉ lệ mol</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Unit Auto-Conversion Toast Notification */}
-      {unitToast && (
-        <div className="bg-emerald-600 text-white text-xs font-bold px-4 py-2.5 flex items-center justify-between animate-in fade-in slide-in-from-top-1 no-print">
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-200 flex-shrink-0" />
-            {unitToast}
-          </span>
-          <button
-            type="button"
-            onClick={() => setUnitToast(null)}
-            className="text-white hover:text-emerald-100 p-1 rounded-lg text-xs cursor-pointer"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Target Molecule Quick Bar */}
-      {targetMolecule && (
-        <div className="bg-indigo-50/70 border-b border-indigo-100 p-3 sm:px-6 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs sm:text-sm">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-indigo-950 flex items-center gap-1.5 flex-shrink-0">
-              <Beaker className="w-4 h-4 text-indigo-600" /> Sản phẩm mục tiêu:
-            </span>
-            <input
-              type="text"
-              value={targetMolecule.name || ''}
-              onChange={(e) => onTargetChange?.('name', e.target.value)}
-              placeholder="Tên sản phẩm..."
-              className="bg-white border border-indigo-200 px-3 py-2 rounded-xl text-indigo-950 font-bold focus:outline-none min-h-[44px] flex-1 text-xs sm:text-sm"
-            />
-          </div>
-          <div className="flex items-center gap-2 justify-between sm:justify-end">
-            <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
-              <span className="text-slate-600 font-medium">CTHH:</span>
-              <input
-                type="text"
-                value={targetMolecule.molecularFormula || ''}
-                onChange={(e) => onTargetChange?.('molecularFormula', e.target.value)}
-                placeholder="C10H8O3"
-                className="bg-white border border-indigo-200 px-2 py-2 rounded-xl font-mono text-xs w-full sm:w-28 text-slate-800 focus:outline-none min-h-[44px]"
-              />
-            </div>
-            <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
-              <span className="text-slate-600 font-medium">M (g/mol):</span>
-              <DecimalInput
-                type="text"
-                inputMode="decimal"
-                value={targetMolecule.molecularWeight ?? ''}
-                onChange={(e) => onTargetChange?.('molecularWeight', e.target.value.replace(/[^0-9.,-]/g, ''))}
-                placeholder="176.17"
-                className="bg-white border border-indigo-200 px-2 py-2 rounded-xl font-mono font-bold text-xs w-full sm:w-24 text-indigo-700 focus:outline-none min-h-[44px]"
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Limiting Reagent Banner */}
-      <div className="bg-emerald-50 border-b border-emerald-100 px-4 py-2.5 sm:px-6 flex items-center justify-between text-xs text-emerald-900">
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-          <span>
-            Chất giới hạn (Tỉ lệ mốc 1.00):{' '}
-            <strong className="font-bold underline text-emerald-950">{limitingReagent?.name || 'Chưa chọn'}</strong>{' '}
-            ({limitingMoles > 0 ? `${formatDecimal(limitingMoles)} ${moleUnit}` : `${formatDecimal(0)} ${moleUnit}`} = <strong>Tỉ lệ 1,00000</strong>)
-          </span>
-        </div>
-      </div>
-
-      {/* ========================================================= */}
-      {/* SECTION 1: CÁC CHẤT THAM GIA, THUỐC THỬ & XÚC TÁC        */}
-      {/* (CÓ TÍNH SỐ MOL & TỈ LỆ MOL)                              */}
-      {/* ========================================================= */}
-      <div className="p-3 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs sm:text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-teal-600"></span>
-            A. Chất tham gia, Thuốc thử & Xúc tác
-          </h3>
-          <div className="flex items-center gap-2">
-            {isIPad && (
-              <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-semibold">
+        <div className="flex items-center gap-2 no-print flex-shrink-0 ml-auto">
+          {isMainOpen && (
+            <div className="hidden md:flex flex-wrap items-center gap-2">
+              {/* Unit Toggle: g/mol vs mg/mmol */}
+              <div className="bg-slate-800/90 border border-slate-700 p-1 rounded-2xl flex items-center gap-1">
+                <span className="text-[11px] text-slate-400 font-semibold px-2">Đơn vị:</span>
                 <button
                   type="button"
-                  onClick={() => setIpadTableMode(false)}
-                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                    !ipadTableMode ? 'bg-white text-teal-700 shadow-xs' : 'text-slate-600'
+                  onClick={() => toggleUnitScale('g', 'mol')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all min-h-[38px] cursor-pointer ${
+                    massUnit === 'g'
+                      ? 'bg-indigo-600 text-white shadow-md'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  Thẻ 2 cột (iPad)
+                  g / mol
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIpadTableMode(true)}
-                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                    ipadTableMode ? 'bg-white text-teal-700 shadow-xs' : 'text-slate-600'
+                  onClick={() => toggleUnitScale('mg', 'mmol')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all min-h-[38px] cursor-pointer ${
+                    massUnit === 'mg'
+                      ? 'bg-emerald-600 text-white shadow-md'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  Dạng bảng
+                  mg / mmol
                 </button>
               </div>
-            )}
-            <span className="text-[11px] text-slate-500 font-mono">
-              {activeReagents.length} chất
-            </span>
-          </div>
+
+              <button
+                type="button"
+                onClick={autoScaleTheoreticalMass}
+                className="bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs px-3.5 py-2 rounded-2xl flex items-center gap-1.5 transition-all cursor-pointer font-bold border border-indigo-400/30 min-h-[44px]"
+                title="Tính khối lượng lý thuyết từ tỉ lệ mol"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
+                <span>Tính m theo tỉ lệ mol</span>
+              </button>
+            </div>
+          )}
+
+          <CollapseToggleButton
+            isOpen={isMainOpen}
+            onToggle={toggleMainOpen}
+            controlsId="panel-stoichiometry"
+            label="Mục 1. Cân đong & Nạp liệu"
+            variant="dark"
+          />
         </div>
+
+        {/* Mobile/Tablet Unit Selector & Action Row (visible only when expanded) */}
+        {isMainOpen && (
+          <div className="flex md:hidden flex-wrap items-center gap-2 no-print w-full justify-between pt-1 border-t border-slate-800/80">
+            <div className="bg-slate-800/90 border border-slate-700 p-1 rounded-2xl flex items-center gap-1">
+              <span className="text-[11px] text-slate-400 font-semibold px-2">Đơn vị:</span>
+              <button
+                type="button"
+                onClick={() => toggleUnitScale('g', 'mol')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all min-h-[38px] cursor-pointer ${
+                  massUnit === 'g'
+                    ? 'bg-indigo-600 text-white shadow-md'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                g / mol
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleUnitScale('mg', 'mmol')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all min-h-[38px] cursor-pointer ${
+                  massUnit === 'mg'
+                    ? 'bg-emerald-600 text-white shadow-md'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                mg / mmol
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={autoScaleTheoreticalMass}
+              className="bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs px-3.5 py-2 rounded-2xl flex items-center gap-1.5 transition-all cursor-pointer font-bold border border-indigo-400/30 min-h-[44px]"
+              title="Tính khối lượng lý thuyết từ tỉ lệ mol"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
+              <span>Tính m theo tỉ lệ mol</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Keep validation alert visible even if collapsed */}
+      {!isMainOpen && reagents.some((r) => r.calculationError) && (
+        <div role="alert" className="bg-rose-50 text-rose-900 p-3 text-xs border-b border-rose-200">
+          {reagents.filter((r) => r.calculationError).map((r) => (
+            <p key={r.id}>{r.name}: {r.calculationError}</p>
+          ))}
+        </div>
+      )}
+
+      {isMainOpen && (
+        <div id="panel-stoichiometry">
+          {/* Unit Auto-Conversion Toast Notification */}
+          {unitToast && (
+            <div className="bg-emerald-600 text-white text-xs font-bold px-4 py-2.5 flex items-center justify-between animate-in fade-in slide-in-from-top-1 no-print">
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-200 flex-shrink-0" />
+                {unitToast}
+              </span>
+              <button
+                type="button"
+                onClick={() => setUnitToast(null)}
+                className="text-white hover:text-emerald-100 p-1 rounded-lg text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Target Molecule Collapsible Quick Bar */}
+          {targetMolecule && (
+            <div className="bg-indigo-50/70 border-b border-indigo-100 p-3 sm:px-6 space-y-2.5 text-xs sm:text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  onClick={toggleTargetOpen}
+                  className="flex flex-wrap items-center gap-2 cursor-pointer select-none min-w-0 flex-1"
+                >
+                  <span className="font-bold text-indigo-950 flex items-center gap-1.5 flex-shrink-0">
+                    <Beaker className="w-4 h-4 text-indigo-600" /> Sản phẩm mục tiêu
+                  </span>
+                  {!isTargetOpen && (
+                    <span className="text-xs font-mono tabular-nums bg-white text-indigo-900 border border-indigo-200 px-2.5 py-0.5 rounded-full truncate">
+                      {targetMolecule.name || 'Chưa đặt tên'}
+                      {targetMolecule.molecularWeight ? ` · M = ${formatDecimal(targetMolecule.molecularWeight)} g/mol` : ''}
+                    </span>
+                  )}
+                </div>
+                <CollapseToggleButton
+                  isOpen={isTargetOpen}
+                  onToggle={toggleTargetOpen}
+                  controlsId="panel-stoich-target"
+                  label="Sản phẩm mục tiêu"
+                  variant="light"
+                />
+              </div>
+
+              {isTargetOpen && (
+                <div id="panel-stoich-target" className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                  <input
+                    type="text"
+                    value={targetMolecule.name || ''}
+                    onChange={(e) => onTargetChange?.('name', e.target.value)}
+                    placeholder="Tên sản phẩm..."
+                    className="bg-white border border-indigo-200 px-3 py-2 rounded-xl text-indigo-950 font-bold focus:outline-none min-h-[44px] flex-1 text-xs sm:text-sm"
+                  />
+                  <div className="flex items-center gap-2 justify-between sm:justify-end">
+                    <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+                      <span className="text-slate-600 font-medium">CTHH:</span>
+                      <input
+                        type="text"
+                        value={targetMolecule.molecularFormula || ''}
+                        onChange={(e) => onTargetChange?.('molecularFormula', e.target.value)}
+                        placeholder="C10H8O3"
+                        className="bg-white border border-indigo-200 px-2 py-2 rounded-xl font-mono text-xs w-full sm:w-28 text-slate-800 focus:outline-none min-h-[44px]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+                      <span className="text-slate-600 font-medium">M (g/mol):</span>
+                      <DecimalInput
+                        type="text"
+                        inputMode="decimal"
+                        value={targetMolecule.molecularWeight ?? ''}
+                        onChange={(e) => onTargetChange?.('molecularWeight', e.target.value.replace(/[^0-9.,-]/g, ''))}
+                        placeholder="176.17"
+                        className="bg-white border border-indigo-200 px-2 py-2 rounded-xl font-mono font-bold text-xs w-full sm:w-24 text-indigo-700 focus:outline-none min-h-[44px]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Limiting Reagent Banner */}
+          <div className="bg-emerald-50 border-b border-emerald-100 px-4 py-2.5 sm:px-6 flex items-center justify-between text-xs text-emerald-900">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+              <span>
+                Chất giới hạn (Tỉ lệ mốc 1.00):{' '}
+                <strong className="font-bold underline text-emerald-950">{limitingReagent?.name || 'Chưa chọn'}</strong>{' '}
+                ({limitingMoles > 0 ? `${formatDecimal(limitingMoles)} ${moleUnit}` : `${formatDecimal(0)} ${moleUnit}`} = <strong>Tỉ lệ 1,00000</strong>)
+              </span>
+            </div>
+          </div>
+
+          {/* ========================================================= */}
+          {/* SECTION 1: CÁC CHẤT THAM GIA, THUỐC THỬ & XÚC TÁC        */}
+          {/* (CÓ TÍNH SỐ MOL & TỈ LỆ MOL)                              */}
+          {/* ========================================================= */}
+          <div className="p-3 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                onClick={toggleReactantsOpen}
+                className="flex items-center gap-2 cursor-pointer select-none min-w-0 flex-1"
+              >
+                <h3 className="text-xs sm:text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-teal-600"></span>
+                  A. Chất tham gia, Thuốc thử & Xúc tác
+                </h3>
+                <span className="text-[11px] text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full font-mono tabular-nums">
+                  {activeReagents.length} chất
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {isReactantsOpen && isIPad && (
+                  <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setIpadTableMode(false)}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                        !ipadTableMode ? 'bg-white text-teal-700 shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Thẻ 2 cột (iPad)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIpadTableMode(true)}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                        ipadTableMode ? 'bg-white text-teal-700 shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Dạng bảng
+                    </button>
+                  </div>
+                )}
+                <CollapseToggleButton
+                  isOpen={isReactantsOpen}
+                  onToggle={toggleReactantsOpen}
+                  controlsId="panel-stoich-reactants"
+                  label="Mục A. Chất tham gia, Thuốc thử & Xúc tác"
+                  variant="light"
+                />
+              </div>
+            </div>
+
+            {isReactantsOpen && (
+              <div id="panel-stoich-reactants" className="space-y-3">
 
         {/* Quick-Insert Common Pharmaceutical Chemicals Bar */}
         <div className="no-print bg-teal-50/50 border border-teal-100 rounded-2xl p-2.5 space-y-1.5">
@@ -1076,6 +1193,8 @@ export const StoichiometryTable = ({
             <span>+ Thêm Xúc tác</span>
           </button>
         </div>
+              </div>
+            )}
       </div>
 
       {/* ========================================================= */}
@@ -1097,11 +1216,14 @@ export const StoichiometryTable = ({
           {/* 1. DUNG DỊCH MÔI TRƯỜNG (BASE / ACID / BUFFER) */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-purple-200 shadow-sm space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 bg-purple-100 text-purple-700 rounded-lg">
+              <div
+                onClick={toggleMediumOpen}
+                className="flex items-center gap-2 cursor-pointer select-none min-w-0 flex-1"
+              >
+                <div className="p-1.5 bg-purple-100 text-purple-700 rounded-lg flex-shrink-0">
                   <TestTube2 className="w-4 h-4" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-xs sm:text-sm font-bold text-purple-950">
                     1. Dung dịch Môi trường (Acid / Base / Đệm)
                   </h4>
@@ -1111,15 +1233,29 @@ export const StoichiometryTable = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => addReagent('base_acid')}
-                className="bg-purple-600 hover:bg-purple-700 text-white text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 min-h-[38px] cursor-pointer no-print flex-shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>+ Thêm môi trường</span>
-              </button>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                {isMediumOpen && (
+                  <button
+                    type="button"
+                    onClick={() => addReagent('base_acid')}
+                    className="bg-purple-600 hover:bg-purple-700 text-white text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 min-h-[44px] cursor-pointer no-print flex-shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Thêm môi trường</span>
+                  </button>
+                )}
+                <CollapseToggleButton
+                  isOpen={isMediumOpen}
+                  onToggle={toggleMediumOpen}
+                  controlsId="panel-stoich-medium"
+                  label="1. Dung dịch Môi trường"
+                  variant="light"
+                />
+              </div>
             </div>
+
+            {isMediumOpen && (
+              <div id="panel-stoich-medium" className="space-y-3">
 
             {/* Quick presets for Medium */}
             <div className="no-print flex flex-wrap items-center gap-1.5 bg-purple-50/60 p-2 rounded-xl border border-purple-100">
@@ -1284,16 +1420,21 @@ export const StoichiometryTable = ({
                 })}
               </div>
             )}
+              </div>
+            )}
           </div>
 
           {/* 2. DUNG MÔI PHẢN ỨNG */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
+              <div
+                onClick={toggleSolventOpen}
+                className="flex items-center gap-2 cursor-pointer select-none min-w-0 flex-1"
+              >
+                <div className="p-1.5 bg-slate-100 text-slate-700 rounded-lg flex-shrink-0">
                   <Droplet className="w-4 h-4" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-xs sm:text-sm font-bold text-slate-900">
                     2. Dung môi phản ứng
                   </h4>
@@ -1303,15 +1444,29 @@ export const StoichiometryTable = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => addReagent('solvent')}
-                className="bg-slate-700 hover:bg-slate-800 text-white text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 min-h-[38px] cursor-pointer no-print flex-shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>+ Thêm dung môi</span>
-              </button>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                {isSolventOpen && (
+                  <button
+                    type="button"
+                    onClick={() => addReagent('solvent')}
+                    className="bg-slate-700 hover:bg-slate-800 text-white text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 min-h-[44px] cursor-pointer no-print flex-shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Thêm dung môi</span>
+                  </button>
+                )}
+                <CollapseToggleButton
+                  isOpen={isSolventOpen}
+                  onToggle={toggleSolventOpen}
+                  controlsId="panel-stoich-solvent"
+                  label="2. Dung môi phản ứng"
+                  variant="light"
+                />
+              </div>
             </div>
+
+            {isSolventOpen && (
+              <div id="panel-stoich-solvent" className="space-y-3">
 
             {/* Quick presets for Solvent */}
             <div className="no-print flex flex-wrap items-center gap-1.5 bg-slate-50 p-2 rounded-xl border border-slate-200">
@@ -1469,6 +1624,8 @@ export const StoichiometryTable = ({
                 })}
               </div>
             )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1514,6 +1671,8 @@ export const StoichiometryTable = ({
           );
         })()}
       </div>
+        </div>
+      )}
     </div>
   );
 };

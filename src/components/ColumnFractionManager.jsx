@@ -39,6 +39,12 @@ import { useExperiment } from '../context/ExperimentContext';
 import { parseDecimal } from './StoichiometryTable';
 import { theoreticalMass } from '../domain/chemistry.js';
 import { downloadTlcZip } from '../services/downloads.js';
+import {
+  sortFractionTlcNewestFirst,
+  sortFractionGroupsNewestFirst
+} from '../domain/tlcSort.js';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
+import { CollapseToggleButton } from './CollapseToggleButton';
 
 const toLocalDatetimeInput = (isoStr) => {
   const d = isoStr ? new Date(isoStr) : new Date();
@@ -98,6 +104,7 @@ export const FRACTION_COLOR_PALETTE = [
 ];
 
 export const ColumnFractionManager = ({
+  experimentId,
   columnData,
   onChange,
   limitingMoles = 0,
@@ -111,6 +118,12 @@ export const ColumnFractionManager = ({
   productCoefficient = 1
 }) => {
   const { uploadImage } = useExperiment();
+  const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'column', true);
+  const [isParamsOpen, , toggleParamsOpen] = usePersistedCollapse(experimentId, 'column.params', true);
+  const [isRackOpen, , toggleRackOpen] = usePersistedCollapse(experimentId, 'column.rack', true);
+  const [isFracTlcOpen, , toggleFracTlcOpen] = usePersistedCollapse(experimentId, 'column.fractionTlc', true);
+  const [isPoolingOpen, , togglePoolingOpen] = usePersistedCollapse(experimentId, 'column.pooling', true);
+  const [isEppendorfOpen, , toggleEppendorfOpen] = usePersistedCollapse(experimentId, 'column.eppendorf', true);
 
   const {
     columnParams = {
@@ -1183,107 +1196,200 @@ export const ColumnFractionManager = ({
     (g, idx) => String(g.id || `group-${idx}`) === String(activeGroupId)
   );
 
+  const sortedFractionTlcEntries = sortFractionTlcNewestFirst(fractionTlcPlates);
+  const sortedFractionGroups = sortFractionGroupsNewestFirst(fractionGroups);
+  const headerSpcMass = Number(eppendorfYield?.productMass || 0);
+  const headerYieldPct = Number(eppendorfYield?.yieldPercent || 0);
+
   return (
-    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print space-y-6">
+    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print">
       {tubes.some((t) => t.weighingError) && <p role="alert" className="p-3 text-rose-800">{tubes.filter((t) => t.weighingError).map((t) => `${t.label}: ${t.weighingError}`).join('; ')}</p>}
       {/* Header */}
-      <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+      <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div
+          onClick={toggleMainOpen}
+          className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer select-none"
+        >
           <div className="p-2 sm:p-2.5 bg-amber-600 rounded-2xl shadow-md text-white flex-shrink-0 mt-0.5 sm:mt-0">
             <Filter className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
-              5. Sắc Ký Cột & Cân Cắn Eppendorf
-            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
+                5. Sắc Ký Cột & Cân Cắn Eppendorf
+              </h2>
+              <span className="text-[11px] sm:text-xs bg-amber-500/20 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded-full font-mono tabular-nums font-semibold whitespace-nowrap flex-shrink-0">
+                {fractions.length} ống
+              </span>
+              {(headerSpcMass > 0 || headerYieldPct > 0) && (
+                <span className="text-[11px] sm:text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2 py-0.5 rounded-full font-mono tabular-nums font-bold whitespace-nowrap flex-shrink-0">
+                  {formatDecimal(headerSpcMass)} {massUnit} · {formatDecimal(headerYieldPct)}%
+                </span>
+              )}
+            </div>
             <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-1 sm:line-clamp-none">
               Hứng phân đoạn (F1, F2...), chấm TLC kiểm tra, gộp mẫu và cân khối lượng sản phẩm
             </p>
           </div>
         </div>
 
-        {/* Dynamic Tube Action Bar in Header */}
-        <div className="flex items-center justify-between sm:justify-end gap-2 no-print bg-slate-800/90 px-3 py-1.5 rounded-2xl border border-slate-700 w-full sm:w-auto">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleAddNextTube}
-              className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 shadow-sm transition-all min-h-[38px] cursor-pointer whitespace-nowrap"
-              title="Thêm ống tiếp theo vào giá hứng"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ Hứng F{currentNextTubeNumber}</span>
-            </button>
+        <div className="flex items-center gap-2 no-print flex-shrink-0 ml-auto">
+          {isMainOpen && (
+            <div className="hidden lg:flex items-center gap-2 bg-slate-800/90 px-3 py-1.5 rounded-2xl border border-slate-700">
+              <button
+                type="button"
+                onClick={handleAddNextTube}
+                className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 shadow-sm transition-all min-h-[38px] cursor-pointer whitespace-nowrap"
+                title="Thêm ống tiếp theo vào giá hứng"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ Hứng F{currentNextTubeNumber}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleRemoveLastTube}
-              disabled={fractions.length <= 1}
-              className="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-slate-200 text-xs px-2.5 py-1.5 rounded-xl flex items-center gap-1 transition-all min-h-[38px] cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-              title="Bớt 1 ống cuối"
-            >
-              <Minus className="w-3.5 h-3.5" />
-              <span>Bớt</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={handleRemoveLastTube}
+                disabled={fractions.length <= 1}
+                className="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-slate-200 text-xs px-2.5 py-1.5 rounded-xl flex items-center gap-1 transition-all min-h-[38px] cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                title="Bớt 1 ống cuối"
+              >
+                <Minus className="w-3.5 h-3.5" />
+                <span>Bớt</span>
+              </button>
 
-          <div className="flex items-center gap-1.5">
-            <div className="w-px h-5 bg-slate-600 mx-0.5 hidden sm:block"></div>
-            <span className="text-xs text-slate-300 font-medium whitespace-nowrap">Tổng:</span>
-            <input
-              type="number"
-              min="1"
-              max="200"
-              value={totalFractions}
-              onChange={(e) => handleFractionCountChange(e.target.value)}
-              className="w-14 bg-slate-900 text-indigo-300 font-mono font-bold text-center border border-slate-600 rounded-lg py-1 px-1 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-400"
-              title="Nhập trực tiếp tổng số ống"
-            />
-            <span className="text-xs text-slate-400 font-mono">ống</span>
-          </div>
+              <div className="w-px h-5 bg-slate-600 mx-0.5"></div>
+              <span className="text-xs text-slate-300 font-medium whitespace-nowrap">Tổng:</span>
+              <input
+                type="number"
+                min="1"
+                max="200"
+                value={totalFractions}
+                onChange={(e) => handleFractionCountChange(e.target.value)}
+                className="w-14 bg-slate-900 text-indigo-300 font-mono tabular-nums font-bold text-center border border-slate-600 rounded-lg py-1 px-1 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                title="Nhập trực tiếp tổng số ống"
+              />
+              <span className="text-xs text-slate-400 font-mono">ống</span>
+            </div>
+          )}
+
+          <CollapseToggleButton
+            isOpen={isMainOpen}
+            onToggle={toggleMainOpen}
+            controlsId="panel-column"
+            label="Mục 5. Sắc Ký Cột & Cân Cắn Eppendorf"
+            variant="dark"
+          />
         </div>
+
+        {/* Dynamic Tube Action Bar on Mobile/Tablet (only when expanded) */}
+        {isMainOpen && (
+          <div className="flex lg:hidden items-center justify-between sm:justify-end gap-2 no-print bg-slate-800/90 px-3 py-1.5 rounded-2xl border border-slate-700 w-full">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAddNextTube}
+                className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1 shadow-sm transition-all min-h-[38px] cursor-pointer whitespace-nowrap"
+                title="Thêm ống tiếp theo vào giá hứng"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ Hứng F{currentNextTubeNumber}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRemoveLastTube}
+                disabled={fractions.length <= 1}
+                className="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-slate-200 text-xs px-2.5 py-1.5 rounded-xl flex items-center gap-1 transition-all min-h-[38px] cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                title="Bớt 1 ống cuối"
+              >
+                <Minus className="w-3.5 h-3.5" />
+                <span>Bớt</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="w-px h-5 bg-slate-600 mx-0.5 hidden sm:block"></div>
+              <span className="text-xs text-slate-300 font-medium whitespace-nowrap">Tổng:</span>
+              <input
+                type="number"
+                min="1"
+                max="200"
+                value={totalFractions}
+                onChange={(e) => handleFractionCountChange(e.target.value)}
+                className="w-14 bg-slate-900 text-indigo-300 font-mono tabular-nums font-bold text-center border border-slate-600 rounded-lg py-1 px-1 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                title="Nhập trực tiếp tổng số ống"
+              />
+              <span className="text-xs text-slate-400 font-mono">ống</span>
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="p-4 sm:p-6 space-y-6">
+      {isMainOpen && (
+      <div id="panel-column" className="p-4 sm:p-6 space-y-6">
         {/* Column Setup Parameters & Eluent Mode Selector */}
         <div className="bg-slate-50 p-4 sm:p-5 rounded-3xl border border-slate-200 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200 pb-3">
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
-                <FlaskConical className="w-4 h-4 text-teal-600 flex-shrink-0" />
-                <span>Thông số cột & Hệ dung môi giải hấp:</span>
-              </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 pb-3">
+            <div
+              onClick={toggleParamsOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FlaskConical className="w-4 h-4 text-teal-600 flex-shrink-0" />
+                  <span>Thông số cột & Hệ dung môi giải hấp</span>
+                </h3>
+                {!isParamsOpen && columnParams.eluentGradient && (
+                  <span className="text-[11px] font-mono bg-white border border-slate-200 text-teal-800 px-2 py-0.5 rounded-full">
+                    {columnParams.eluentGradient}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Chọn chạy cố định 1 hệ hoặc chạy gradient tăng dần độ phân cực
               </p>
             </div>
 
-            {/* Elution Mode Toggle: Isocratic vs Gradient */}
-            <div className="inline-flex rounded-xl bg-slate-200/90 p-1 text-xs font-bold shadow-xs self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={() => handleUpdateEluentMode('isocratic')}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-                  currentEluentMode === 'isocratic'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Hệ cố định</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleUpdateEluentMode('gradient')}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-                  currentEluentMode === 'gradient'
-                    ? 'bg-white text-teal-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Hệ Gradient</span>
-              </button>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {isParamsOpen && (
+                <div className="inline-flex rounded-xl bg-slate-200/90 p-1 text-xs font-bold shadow-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateEluentMode('isocratic')}
+                    className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+                      currentEluentMode === 'isocratic'
+                        ? 'bg-white text-teal-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>Hệ cố định</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateEluentMode('gradient')}
+                    className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+                      currentEluentMode === 'gradient'
+                        ? 'bg-white text-teal-800 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>Hệ Gradient</span>
+                  </button>
+                </div>
+              )}
+
+              <CollapseToggleButton
+                isOpen={isParamsOpen}
+                onToggle={toggleParamsOpen}
+                controlsId="panel-column-params"
+                label="Thông số cột & Hệ dung môi giải hấp"
+                variant="light"
+              />
             </div>
           </div>
+
+          {isParamsOpen && (
+            <div id="panel-column-params" className="space-y-4">
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
             {/* Silica Mass */}
@@ -1468,41 +1574,57 @@ export const ColumnFractionManager = ({
               <strong className="text-teal-800">{columnParams.eluentGradient || 'Chưa thiết lập'}</strong>
             </div>
           </div>
+            </div>
+          )}
         </div>
 
         {/* 1. DYNAMIC TEST TUBE RACK & GRID */}
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-2">
+            <div
+              onClick={toggleRackOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
+              <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex flex-wrap items-center gap-2">
                 <Grid className="w-4 h-4 text-indigo-600" />
-                Giá Ống Nghiệm Hứng Phân Đoạn:
+                <span>Giá Ống Nghiệm Hứng Phân Đoạn ({fractions.length} ống)</span>
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5 no-print">
                 Chạm trực tiếp vào từng ống để đánh dấu nhanh: <strong>Trống (-) ➔ SPC ➔ TẠP ➔ LẪN ➔ Bỏ (đỏ)</strong>
               </p>
             </div>
 
-            {/* Legend */}
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
-              <span className="flex items-center gap-1.5 text-slate-600">
-                <span className="w-3 h-3 rounded-full bg-white border border-slate-300"></span> Trống (-)
-              </span>
-              <span className="flex items-center gap-1.5 text-emerald-700 font-semibold">
-                <span className="w-3 h-3 rounded-full bg-emerald-500"></span> SPC (Chính)
-              </span>
-              <span className="flex items-center gap-1.5 text-amber-700 font-semibold">
-                <span className="w-3 h-3 rounded-full bg-amber-500"></span> SPP / TẠP
-              </span>
-              <span className="flex items-center gap-1.5 text-violet-700 font-semibold">
-                <span className="w-3 h-3 rounded-full bg-violet-500"></span> LẪN
-              </span>
-              <span className="flex items-center gap-1.5 text-rose-700 font-semibold"><span className="w-3 h-3 rounded-full bg-rose-600"></span> Bỏ (giữ số ống)</span>
+              {isRackOpen && (
+                <>
+                  <span className="flex items-center gap-1.5 text-slate-600">
+                    <span className="w-3 h-3 rounded-full bg-white border border-slate-300"></span> Trống (-)
+                  </span>
+                  <span className="flex items-center gap-1.5 text-emerald-700 font-semibold">
+                    <span className="w-3 h-3 rounded-full bg-emerald-500"></span> SPC (Chính)
+                  </span>
+                  <span className="flex items-center gap-1.5 text-amber-700 font-semibold">
+                    <span className="w-3 h-3 rounded-full bg-amber-500"></span> SPP / TẠP
+                  </span>
+                  <span className="flex items-center gap-1.5 text-violet-700 font-semibold">
+                    <span className="w-3 h-3 rounded-full bg-violet-500"></span> LẪN
+                  </span>
+                  <span className="flex items-center gap-1.5 text-rose-700 font-semibold"><span className="w-3 h-3 rounded-full bg-rose-600"></span> Bỏ (giữ số ống)</span>
+                </>
+              )}
+              <CollapseToggleButton
+                isOpen={isRackOpen}
+                onToggle={toggleRackOpen}
+                controlsId="panel-column-rack"
+                label="Giá Ống Nghiệm Hứng Phân Đoạn"
+                variant="light"
+              />
             </div>
           </div>
 
           {/* Test Tube Grid with Synchronized Group Color & Quick-Tap Spot Pattern */}
-          <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+          {isRackOpen && (
+          <div id="panel-column-rack" className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
             {fractions.map((f) => {
               const matchingGroup = (fractionGroups || []).find((g) => {
                 const nums = Array.isArray(g.fractionNumbers)
@@ -1625,20 +1747,29 @@ export const ColumnFractionManager = ({
               <span className="text-[10px] font-bold mt-0.5">+ F{currentNextTubeNumber}</span>
             </button>
           </div>
+          )}
         </div>
 
-        {/* 2. FRACTION TLC PLATES MANAGER */}
+        {/* 2. FRACTION TLC PLATES MANAGER (Sorted Newest -> Oldest) */}
         <div className="bg-slate-50 border border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-            <div>
-              <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div
+              onClick={toggleFracTlcOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
                   <Camera className="w-5 h-5 text-indigo-600 flex-shrink-0" />
                   <span>Bản Mỏng Kiểm Tra Phân Đoạn</span>
                 </h3>
-                {fractionTlcPlates && fractionTlcPlates.length > 0 && (
-                  <span className="bg-indigo-100 text-indigo-800 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
-                    {fractionTlcPlates.length} bản sắc ký
+                {sortedFractionTlcEntries.length > 0 && (
+                  <span className="bg-indigo-100 text-indigo-800 text-[11px] font-mono tabular-nums font-bold px-2.5 py-0.5 rounded-full">
+                    {sortedFractionTlcEntries.length} bản sắc ký
+                  </span>
+                )}
+                {sortedFractionTlcEntries.length > 1 && (
+                  <span className="bg-white border border-slate-200 text-slate-600 text-[11px] font-medium px-2 py-0.5 rounded-full">
+                    Mới nhất ➔ Cũ nhất
                   </span>
                 )}
               </div>
@@ -1647,22 +1778,47 @@ export const ColumnFractionManager = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleOpenAddFracTlc}
-              className="bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs sm:text-sm px-4 py-2.5 rounded-2xl flex items-center justify-center gap-2 shadow-md cursor-pointer transition-all min-h-[44px] w-full sm:w-auto no-print"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Chấm bản sắc ký #{fractionTlcPlates && fractionTlcPlates.length > 0 ? fractionTlcPlates.length + 1 : 1}</span>
-            </button>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {isFracTlcOpen && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddFracTlc}
+                  className="hidden sm:flex bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs sm:text-sm px-4 py-2.5 rounded-2xl items-center justify-center gap-2 shadow-md cursor-pointer transition-all min-h-[44px] no-print"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Chấm bản sắc ký #{sortedFractionTlcEntries.length + 1}</span>
+                </button>
+              )}
+
+              <CollapseToggleButton
+                isOpen={isFracTlcOpen}
+                onToggle={toggleFracTlcOpen}
+                controlsId="panel-column-fraction-tlc"
+                label="Bản Mỏng Kiểm Tra Phân Đoạn"
+                variant="light"
+              />
+            </div>
+
+            {isFracTlcOpen && (
+              <button
+                type="button"
+                onClick={handleOpenAddFracTlc}
+                className="flex sm:hidden bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs px-4 py-2.5 rounded-2xl items-center justify-center gap-2 shadow-md cursor-pointer transition-all min-h-[44px] w-full no-print"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Chấm bản sắc ký #{sortedFractionTlcEntries.length + 1}</span>
+              </button>
+            )}
           </div>
 
-          {/* List of Fraction TLC Cards */}
-          {fractionTlcPlates && fractionTlcPlates.length > 0 ? (
+          {/* List of Fraction TLC Cards (Sorted Newest -> Oldest while keeping original Bản #N name) */}
+          {isFracTlcOpen && (
+          <div id="panel-column-fraction-tlc">
+          {sortedFractionTlcEntries.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {fractionTlcPlates.map((plate, pIdx) => {
-                const plateId = plate.id || `frac-plate-${pIdx + 1}`;
-                const safePlate = { ...plate, id: plateId };
+              {sortedFractionTlcEntries.map(({ plate, plateId, displayName }, displayIndex) => {
+                const isNewestFracPlate = displayIndex === 0 && sortedFractionTlcEntries.length > 1;
+                const safePlate = { ...plate, id: plateId, name: displayName };
                 const img254 = plate.images?.uv254 || null;
                 const img365 = plate.images?.uv365 || null;
                 const imgReagent = plate.images?.reagent || null;
@@ -1682,10 +1838,15 @@ export const ColumnFractionManager = ({
                     {/* Header */}
                     <div className="p-3 bg-slate-900 text-white flex items-center justify-between gap-2">
                       <div className="flex flex-col min-w-0">
-                        <div className="flex items-center gap-2 overflow-hidden">
+                        <div className="flex items-center gap-1.5 overflow-hidden">
                           <span className="bg-amber-400/20 text-amber-300 border border-amber-400/30 text-[10px] font-extrabold px-1.5 py-0.5 rounded-md flex-shrink-0">
-                            {plate.name || `Bản #${pIdx + 1}`}
+                            {displayName}
                           </span>
+                          {isNewestFracPlate && (
+                            <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-bold px-1.5 py-0.5 rounded-md flex-shrink-0">
+                              Mới nhất
+                            </span>
+                          )}
                           <span className="font-mono font-bold text-xs text-amber-100 truncate" title={`Ống đã chấm: ${plate.spottedFractions}`}>
                             {plate.spottedFractions}
                           </span>
@@ -1845,7 +2006,7 @@ export const ColumnFractionManager = ({
                     + Chấm thêm bản sắc ký
                   </span>
                   <span className="text-[11px] text-slate-500 block">
-                    (Thêm Bản #{fractionTlcPlates.length + 1} cho các ống tiếp theo)
+                    (Thêm Bản #{sortedFractionTlcEntries.length + 1} cho các ống tiếp theo)
                   </span>
                 </div>
               </button>
@@ -1866,21 +2027,44 @@ export const ColumnFractionManager = ({
               </button>
             </div>
           )}
+          </div>
+          )}
         </div>
 
         {/* 3. FRACTION POOLING & POOLED SAMPLE TLC */}
         <div className="bg-slate-50 border border-slate-200 p-4 sm:p-5 rounded-3xl space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
-                <Layers className="w-5 h-5 text-teal-600" />
-                Gộp Phân Đoạn & TLC Mẫu Gộp
-              </h3>
+            <div
+              onClick={togglePoolingOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-teal-600" />
+                  <span>Gộp Phân Đoạn & TLC Mẫu Gộp</span>
+                </h3>
+                {sortedFractionGroups.length > 0 && (
+                  <span className="bg-teal-100 text-teal-800 text-[11px] font-mono tabular-nums font-bold px-2.5 py-0.5 rounded-full">
+                    {sortedFractionGroups.length} nhóm gộp
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 Gộp các ống chứa cùng một chất và chấm TLC kiểm tra lại trước khi cô quay
               </p>
             </div>
+
+            <CollapseToggleButton
+              isOpen={isPoolingOpen}
+              onToggle={togglePoolingOpen}
+              controlsId="panel-column-pooling"
+              label="Gộp Phân Đoạn & TLC Mẫu Gộp"
+              variant="light"
+            />
           </div>
+
+          {isPoolingOpen && (
+            <div id="panel-column-pooling" className="space-y-4">
 
           {/* Group Builder Inputs */}
           <div className="space-y-3 no-print bg-white p-4 rounded-2xl border border-indigo-100 shadow-sm">
@@ -2004,15 +2188,22 @@ export const ColumnFractionManager = ({
             </div>
           </div>
 
-          {/* List of Active Pooled Groups with Dedicated Pooled TLC Tracker */}
-          {fractionGroups && fractionGroups.length > 0 ? (
+          {/* List of Active Pooled Groups with Dedicated Pooled TLC Tracker (Sorted Newest -> Oldest) */}
+          {sortedFractionGroups.length > 0 ? (
             <div className="space-y-3">
-              <span className="text-xs font-bold text-slate-800 uppercase tracking-wider block">
-                Các Bộ Gộp Mẫu Đang Có:
-              </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                  Các Bộ Gộp Mẫu Đang Có ({sortedFractionGroups.length}):
+                </span>
+                {sortedFractionGroups.length > 1 && (
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    Sắp xếp: Mới nhất ➔ Cũ nhất
+                  </span>
+                )}
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {fractionGroups.map((g) => {
+                {sortedFractionGroups.map((g) => {
                   const tlc = g.tlc || {};
                   const img254 = tlc.images?.uv254 || null;
                   const img365 = tlc.images?.uv365 || null;
@@ -2285,30 +2476,57 @@ export const ColumnFractionManager = ({
               </p>
             </div>
           )}
+            </div>
+          )}
         </div>
 
         {/* 4. EPPENDORF MULTI-TUBE ANALYTICAL BALANCE YIELD CALCULATOR */}
         <div className="bg-gradient-to-br from-emerald-50/60 to-slate-50 border border-emerald-200/80 p-4 sm:p-5 rounded-3xl space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/60 pb-3">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-emerald-950 flex items-center gap-2">
-                <Scale className="w-5 h-5 text-emerald-600" />
-                Cân Cắn Eppendorf Sau Cô Quay & Tính Hiệu Suất ({tubes.length} ống)
-              </h3>
+            <div
+              onClick={toggleEppendorfOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm sm:text-base font-bold text-emerald-950 flex items-center gap-2">
+                  <Scale className="w-5 h-5 text-emerald-600 flex-shrink-0" />
+                  <span>Cân Cắn Eppendorf Sau Cô Quay & Tính Hiệu Suất ({tubes.length} ống)</span>
+                </h3>
+                {!isEppendorfOpen && (headerSpcMass > 0 || headerYieldPct > 0) && (
+                  <span className="bg-emerald-200/80 text-emerald-950 text-xs font-mono tabular-nums font-bold px-2.5 py-0.5 rounded-full">
+                    {formatDecimal(headerSpcMass)} {massUnit} · {formatDecimal(headerYieldPct)}%
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 Chỉ các ống đánh dấu <strong>spc (Sản phẩm chính)</strong> mới được cộng vào hiệu suất phản ứng; ống <strong>spp (Phụ/Tạp)</strong> được ghi riêng để tính tỉ lệ thu hồi cột
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleAddTube}
-              className="bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm min-h-[38px] cursor-pointer no-print"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ Thêm ống Eppendorf</span>
-            </button>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {isEppendorfOpen && (
+                <button
+                  type="button"
+                  onClick={handleAddTube}
+                  className="bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm min-h-[44px] cursor-pointer no-print"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>+ Thêm ống Eppendorf</span>
+                </button>
+              )}
+
+              <CollapseToggleButton
+                isOpen={isEppendorfOpen}
+                onToggle={toggleEppendorfOpen}
+                controlsId="panel-column-eppendorf"
+                label="Cân Cắn Eppendorf Sau Cô Quay & Tính Hiệu Suất"
+                variant="light"
+              />
+            </div>
           </div>
+
+          {isEppendorfOpen && (
+            <div id="panel-column-eppendorf" className="space-y-4">
 
           {/* List of Eppendorf Tubes */}
           <div className="space-y-2.5">
@@ -2596,8 +2814,11 @@ export const ColumnFractionManager = ({
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none min-h-[40px]"
             />
           </div>
+            </div>
+          )}
         </div>
       </div>
+      )}
 
       {/* MODAL 1: ADD / EDIT FRACTION TLC PLATE */}
       {fracTlcModalOpen && (

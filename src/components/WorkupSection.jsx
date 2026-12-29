@@ -18,8 +18,11 @@ import {
 } from 'lucide-react';
 import { parseDecimal } from './StoichiometryTable';
 import { theoreticalMass as getTheoreticalMass } from '../domain/chemistry.js';
+import { usePersistedCollapse } from '../hooks/usePersistedCollapse';
+import { CollapseToggleButton } from './CollapseToggleButton';
 
 export const WorkupSection = ({
+  experimentId,
   workupData,
   onChange,
   massUnit = 'g',
@@ -29,6 +32,9 @@ export const WorkupSection = ({
   limitingCoefficient = 1,
   productCoefficient = 1
 }) => {
+  const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'workup', true);
+  const [isProcedureOpen, , toggleProcedureOpen] = usePersistedCollapse(experimentId, 'workup.procedure', true);
+  const [isCrudeOpen, , toggleCrudeOpen] = usePersistedCollapse(experimentId, 'workup.crudeWeighing', true);
   const {
     quenching = '',
     extractionSolvent = '',
@@ -168,48 +174,121 @@ export const WorkupSection = ({
       {normalizedCrudeTubes.some((t) => t.weighingError) && <p role="alert" className="p-3 text-rose-800">{normalizedCrudeTubes.filter((t) => t.weighingError).map((t) => `${t.label}: ${t.weighingError}`).join('; ')}</p>}
       {/* Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+        <div
+          onClick={toggleMainOpen}
+          className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1 cursor-pointer select-none"
+        >
           <div className="p-2 sm:p-2.5 bg-blue-600 rounded-2xl shadow-md text-white flex-shrink-0 mt-0.5 sm:mt-0">
             <Waves className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
-              4. Xử Lý Thô & Cô Quay
-            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h2 className="text-sm sm:text-lg font-bold text-white leading-snug">
+                4. Xử Lý Thô & Cô Quay
+              </h2>
+              {crudeMassNum > 0 && (
+                <span className="text-[11px] sm:text-xs bg-amber-500/20 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded-full font-mono tabular-nums font-bold whitespace-nowrap flex-shrink-0">
+                  Cắn thô: {formatDecimal(crudeMassNum)} {massUnit}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-1 sm:line-clamp-none">
               Quy trình dập phản ứng, chiết tách pha hữu cơ, làm khô và cô quay
             </p>
           </div>
         </div>
 
-        {/* Quick Presets for Gloved Lab Work */}
-        <div className="flex overflow-x-auto sm:flex-wrap items-center gap-1.5 no-print w-full sm:w-auto pb-0.5 sm:pb-0 no-scrollbar">
-          <span className="text-[11px] text-slate-400 font-medium mr-1 whitespace-nowrap flex-shrink-0">Mẫu nhanh:</span>
-          <button
-            type="button"
-            onClick={() => applyPreset('etac_brine')}
-            className="text-[11px] sm:text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
-          >
-            EtOAc / Nước muối
-          </button>
-          <button
-            type="button"
-            onClick={() => applyPreset('dcm_wash')}
-            className="text-[11px] sm:text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
-          >
-            DCM / NH4Cl
-          </button>
-          <button
-            type="button"
-            onClick={() => applyPreset('buchner_filter')}
-            className="text-[11px] sm:text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
-          >
-            Lọc Buchner
-          </button>
+        <div className="flex items-center gap-2 no-print flex-shrink-0 ml-auto">
+          {isMainOpen && (
+            <div className="hidden lg:flex items-center gap-1.5">
+              <span className="text-[11px] text-slate-400 font-medium mr-1 whitespace-nowrap">Mẫu nhanh:</span>
+              <button
+                type="button"
+                onClick={() => applyPreset('etac_brine')}
+                className="text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                EtOAc / Nước muối
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('dcm_wash')}
+                className="text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                DCM / NH4Cl
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('buchner_filter')}
+                className="text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Lọc Buchner
+              </button>
+            </div>
+          )}
+
+          <CollapseToggleButton
+            isOpen={isMainOpen}
+            onToggle={toggleMainOpen}
+            controlsId="panel-workup"
+            label="Mục 4. Xử Lý Thô & Cô Quay"
+            variant="dark"
+          />
         </div>
+
+        {/* Quick Presets for Gloved Lab Work on Mobile/Tablet (only when expanded) */}
+        {isMainOpen && (
+          <div className="flex lg:hidden overflow-x-auto sm:flex-wrap items-center gap-1.5 no-print w-full pb-0.5 sm:pb-0 pt-1 border-t border-slate-800/80 no-scrollbar">
+            <span className="text-[11px] text-slate-400 font-medium mr-1 whitespace-nowrap flex-shrink-0">Mẫu nhanh:</span>
+            <button
+              type="button"
+              onClick={() => applyPreset('etac_brine')}
+              className="text-[11px] sm:text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+            >
+              EtOAc / Nước muối
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('dcm_wash')}
+              className="text-[11px] sm:text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+            >
+              DCM / NH4Cl
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('buchner_filter')}
+              className="text-[11px] sm:text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer"
+            >
+              Lọc Buchner
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="p-4 sm:p-6 space-y-6">
+      {isMainOpen && (
+      <div id="panel-workup" className="p-4 sm:p-6 space-y-6">
+        {/* Sub-section 1: Extraction & Rotavapor Procedure */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div
+              onClick={toggleProcedureOpen}
+              className="flex items-center gap-2 cursor-pointer select-none min-w-0 flex-1"
+            >
+              <h3 className="text-xs sm:text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
+                <Droplets className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                <span>Quy trình chiết tách & Cô quay chân không</span>
+              </h3>
+            </div>
+            <CollapseToggleButton
+              isOpen={isProcedureOpen}
+              onToggle={toggleProcedureOpen}
+              controlsId="panel-workup-procedure"
+              label="Quy trình chiết tách & Cô quay"
+              variant="light"
+            />
+          </div>
+
+          {isProcedureOpen && (
+            <div id="panel-workup-procedure" className="space-y-4">
         {/* Row 1: Quenching & Extraction */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl space-y-2">
@@ -313,29 +392,54 @@ export const WorkupSection = ({
             </div>
           </div>
         </div>
+            </div>
+          )}
+        </div>
 
         {/* Eppendorf Tare Weighing for Crude Residue (Cân cắn thô trước khi lên cột) */}
         <div className="bg-gradient-to-br from-amber-50/70 to-slate-50 border border-amber-200 p-4 sm:p-5 rounded-2xl space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/70 pb-3">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-amber-950 flex items-center gap-2">
-                <Scale className="w-5 h-5 text-amber-600" />
-                Cân Khối Lượng Cắn Thô (Ống Eppendorf) ({normalizedCrudeTubes.length} ống)
+            <div
+              onClick={toggleCrudeOpen}
+              className="cursor-pointer select-none min-w-0 flex-1"
+            >
+              <h3 className="text-sm sm:text-base font-bold text-amber-950 flex flex-wrap items-center gap-2">
+                <Scale className="w-5 h-5 text-amber-600 flex-shrink-0" />
+                <span>Cân Khối Lượng Cắn Thô (Ống Eppendorf) ({normalizedCrudeTubes.length} ống)</span>
+                {!isCrudeOpen && crudeMassNum > 0 && (
+                  <span className="text-xs font-mono tabular-nums bg-amber-200/80 text-amber-950 px-2 py-0.5 rounded-full">
+                    {formatDecimal(crudeMassNum)} {massUnit}
+                  </span>
+                )}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Cân trừ bì vỏ ống để xác định khối lượng cắn thô trước khi nạp cột
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleAddCrudeTube}
-              className="bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm min-h-[38px] cursor-pointer no-print"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ Thêm ống Eppendorf</span>
-            </button>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {isCrudeOpen && (
+                <button
+                  type="button"
+                  onClick={handleAddCrudeTube}
+                  className="bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 shadow-sm min-h-[44px] cursor-pointer no-print"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>+ Thêm ống Eppendorf</span>
+                </button>
+              )}
+              <CollapseToggleButton
+                isOpen={isCrudeOpen}
+                onToggle={toggleCrudeOpen}
+                controlsId="panel-workup-crude"
+                label="Cân Khối Lượng Cắn Thô"
+                variant="light"
+              />
+            </div>
           </div>
+
+          {isCrudeOpen && (
+            <div id="panel-workup-crude" className="space-y-4">
 
           {/* List of Crude Eppendorf Tubes */}
           <div className="space-y-2.5">
@@ -459,6 +563,8 @@ export const WorkupSection = ({
               </div>
             )}
           </div>
+            </div>
+          )}
         </div>
 
           {/* Residue Appearance */}
@@ -509,6 +615,7 @@ export const WorkupSection = ({
           ></textarea>
         </div>
       </div>
+      )}
     </div>
   );
 };

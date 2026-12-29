@@ -21,11 +21,14 @@ import {
   Maximize2,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Trash2,
   RotateCcw
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { useDevice } from '../context/DeviceContext';
+import { useBulkCollapseController } from '../hooks/usePersistedCollapse';
 import { ApparatusPreparation } from '../components/ApparatusPreparation';
 import { StoichiometryTable, parseDecimal } from '../components/StoichiometryTable';
 import { ReactionTimer } from '../components/ReactionTimer';
@@ -105,6 +108,12 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
   } = useExperiment();
 
   const { isIPhone, isIPad, isMac } = useDevice();
+  const {
+    areAllMainExpanded,
+    areAllMainCollapsed,
+    collapseAll,
+    expandAll
+  } = useBulkCollapseController(activeExperiment?.id);
 
   const [saveToast, setSaveToast] = useState(false);
   const [activeNav, setActiveNav] = useState('stoichiometry');
@@ -439,12 +448,65 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
       )}
 
       <ExperimentReport experiment={activeExperiment} full={printFull} sections={reportSections} preview={reportPreview} onClose={() => setReportPreview(false)} />
-      <div className="no-print flex flex-wrap gap-3"><button onClick={() => { setPrintFull(false); setReportPreview(true); }} className="border rounded-lg p-3">Xem trước báo cáo</button><button onClick={() => handlePrint(false)} className="border rounded-lg p-3">In tóm tắt A4</button><button onClick={() => handlePrint(true)} className="border rounded-lg p-3">In hồ sơ đầy đủ / PDF</button></div>
+      <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => { setPrintFull(false); setReportPreview(true); }}
+            className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold min-h-[44px] cursor-pointer transition-colors shadow-2xs"
+          >
+            Xem trước báo cáo
+          </button>
+          <button
+            type="button"
+            onClick={() => handlePrint(false)}
+            className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold min-h-[44px] cursor-pointer transition-colors shadow-2xs"
+          >
+            In tóm tắt A4
+          </button>
+          <button
+            type="button"
+            onClick={() => handlePrint(true)}
+            className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold min-h-[44px] cursor-pointer transition-colors shadow-2xs"
+          >
+            In hồ sơ đầy đủ / PDF
+          </button>
+        </div>
+
+        {viewMode === 'all' && (
+          <div className="inline-flex items-center gap-1.5 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
+            <button
+              type="button"
+              onClick={collapseAll}
+              disabled={areAllMainCollapsed}
+              aria-label="Thu gọn tất cả các mục"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed min-h-[38px] cursor-pointer transition-colors"
+              title="Thu gọn toàn bộ các mục để xem tổng quan nhanh"
+            >
+              <ChevronsDownUp className="w-3.5 h-3.5 text-teal-700 flex-shrink-0" />
+              <span>Thu gọn tất cả</span>
+            </button>
+            <button
+              type="button"
+              onClick={expandAll}
+              disabled={areAllMainExpanded}
+              aria-expanded={areAllMainExpanded}
+              aria-label="Mở rộng tất cả các mục"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed min-h-[38px] cursor-pointer transition-colors"
+              title="Mở rộng toàn bộ các mục chính và mục con"
+            >
+              <ChevronsUpDown className="w-3.5 h-3.5 text-teal-700 flex-shrink-0" />
+              <span>Mở rộng tất cả</span>
+            </button>
+          </div>
+        )}
+      </div>
       {reportOptions && <div className="fixed inset-0 z-[110] bg-black/40 flex items-center justify-center p-4 no-print"><section id="report-options-dialog" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Chọn phần báo cáo" className="bg-white rounded-2xl p-6 max-w-xl w-full max-h-[85dvh] overflow-y-auto space-y-3"><h2 className="text-xl font-bold">Chọn phần đưa vào báo cáo</h2><p className="text-sm text-slate-500">Enter: xem trước · Esc: đóng</p><div className="grid sm:grid-cols-2 gap-2">{REPORT_SECTIONS.map(([key, label]) => <label className="flex gap-3 p-2" key={key}><input type="checkbox" checked={reportSections.includes(key)} onChange={(e) => setReportSections((prev) => e.target.checked ? [...prev, key] : prev.filter((item) => item !== key))} />{label}</label>)}</div><button onClick={() => setReportSections(REPORT_SECTIONS.map(([key]) => key))}>Chọn tất cả</button><button className="ml-4" onClick={() => setReportSections([])}>Bỏ chọn tất cả</button><div className="flex gap-3"><button className="border rounded-lg p-3" onClick={() => setReportOptions(false)}>Hủy</button><button disabled={!reportSections.length} className="bg-teal-700 text-white rounded-lg p-3" onClick={() => { setPrintFull(true); setReportOptions(false); setReportPreview(true); }}>Xem trước các phần đã chọn</button></div></section></div>}
       <MedChemTools key={activeExperiment.id} experiment={activeExperiment} onChange={(patch) => updateExperiment(activeExperiment.id, patch)} />
       {(viewMode === 'all' || activeNav === 'apparatus') && (
         <section id="section-apparatus" className="scroll-mt-28">
           <ApparatusPreparation
+            experimentId={activeExperiment.id}
             equipment={activeExperiment.equipment || []}
             onChange={handleEquipmentChange}
           />
@@ -454,6 +516,7 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
       {(viewMode === 'all' || activeNav === 'stoichiometry') && (
         <section id="section-stoichiometry" className="scroll-mt-28">
           <StoichiometryTable
+            experimentId={activeExperiment.id}
             reagents={activeExperiment.stoichiometry || []}
             onChange={handleStoichiometryChange}
             targetMolecule={activeExperiment.targetMolecule}
@@ -467,6 +530,7 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
       {(viewMode === 'all' || activeNav === 'timer') && (
         <section id="section-timer" className="scroll-mt-28">
           <ReactionTimer
+            experimentId={activeExperiment.id}
             timerData={activeExperiment.reactionTimer}
             onChange={handleTimerChange}
             experimentStatus={activeExperiment.status}
@@ -478,6 +542,7 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
       {(viewMode === 'all' || activeNav === 'tlc') && (
         <section id="section-tlc" className="scroll-mt-28">
           <TLCTracker
+            experimentId={activeExperiment.id}
             tlcList={activeExperiment.tlcTimeline || []}
             onChange={handleTlcChange}
             currentTimerSeconds={totalCurrentTimer}
@@ -488,6 +553,7 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
       {(viewMode === 'all' || activeNav === 'workup') && (
         <section id="section-workup" className="scroll-mt-28">
           <WorkupSection
+            experimentId={activeExperiment.id}
             workupData={activeExperiment.workup}
             onChange={handleWorkupChange}
             massUnit={activeExperiment.units?.mass || 'g'}
@@ -503,6 +569,7 @@ export const ExperimentDetail = ({ onBackToDashboard }) => {
       {(viewMode === 'all' || activeNav === 'column') && (
         <section id="section-column" className="scroll-mt-28">
           <ColumnFractionManager
+            experimentId={activeExperiment.id}
             columnData={activeExperiment.columnAndYield}
             onChange={handleColumnChange}
             limitingMoles={limitingMoles}
