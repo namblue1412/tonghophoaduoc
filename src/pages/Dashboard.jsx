@@ -19,7 +19,9 @@ import {
   Laptop,
   Pin,
   RefreshCw,
-  FolderKanban
+  FolderKanban,
+  QrCode,
+  Columns3
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { useAuth } from '../context/AuthContext';
@@ -27,6 +29,8 @@ import { useDevice } from '../context/DeviceContext';
 import { computeLiveReactionSeconds } from '../domain/labWorkbench.js';
 import { TodayWorkbenchPanel } from '../components/TodayWorkbenchPanel.jsx';
 import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
+import { SampleRegistryPanel } from '../components/SampleRegistryPanel.jsx';
+import { RunComparisonPanel } from '../components/RunComparisonPanel.jsx';
 
 export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
   const {
@@ -46,11 +50,14 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
     moveToTrash,
     restoreExperiment,
     permanentlyDeleteExperiment,
-    emptyTrash
+    emptyTrash,
+    allUserSamples = []
   } = useExperiment();
   const { currentUser } = useAuth();
   const { isIPhone, isIPad, isMac, deviceLabel } = useDevice();
 
+  const [dashboardTab, setDashboardTab] = useState('projects'); // 'projects' | 'samples' | 'compare'
+  const [compareSeriesId, setCompareSeriesId] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [groupBySeries, setGroupBySeries] = useState(false);
@@ -273,6 +280,101 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
         </div>
       </div>
 
+      {/* Primary Lab Workspace Tabs: Trực bàn & Dự án | Sổ mẫu & QR | So sánh & Báo cáo loạt */}
+      <div
+        role="tablist"
+        aria-label="Không gian làm việc Sổ tay Hóa Dược"
+        onKeyDown={(e) => {
+          const order = ['projects', 'samples', 'compare'];
+          const idx = order.indexOf(dashboardTab);
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            const next = order[(idx + 1) % order.length];
+            setDashboardTab(next);
+            document.getElementById(`tab-dashboard-${next}`)?.focus();
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const prev = order[(idx - 1 + order.length) % order.length];
+            setDashboardTab(prev);
+            document.getElementById(`tab-dashboard-${prev}`)?.focus();
+          }
+        }}
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xs px-2 pt-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+      >
+        {[
+          {
+            id: 'projects',
+            label: 'Dự án & Trực bàn',
+            badge: dataLoadState === 'ready' ? experiments.length : '…',
+            icon: FlaskConical
+          },
+          {
+            id: 'samples',
+            label: 'Sổ mẫu & Quét QR',
+            badge: allUserSamples.length,
+            icon: QrCode
+          },
+          {
+            id: 'compare',
+            label: 'So sánh & Báo cáo loạt',
+            badge: seriesOptions.length > 0 ? `${seriesOptions.length} loạt` : null,
+            icon: Columns3
+          }
+        ].map((tabItem) => {
+          const TabIcon = tabItem.icon;
+          const selected = dashboardTab === tabItem.id;
+          return (
+            <button
+              key={tabItem.id}
+              id={`tab-dashboard-${tabItem.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => setDashboardTab(tabItem.id)}
+              className={`relative flex-none px-4 py-3 text-xs sm:text-sm font-bold flex items-center gap-2 min-h-[46px] cursor-pointer transition-colors border-b-3 ${
+                selected
+                  ? 'border-teal-600 text-teal-900 bg-teal-50/50 rounded-t-xl'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-t-xl'
+              }`}
+            >
+              <TabIcon className={`w-4 h-4 flex-shrink-0 ${selected ? 'text-teal-700' : 'text-slate-500'}`} />
+              <span className="whitespace-nowrap">{tabItem.label}</span>
+              {tabItem.badge !== null && tabItem.badge !== undefined && (
+                <span
+                  className={`text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full border ${
+                    selected
+                      ? 'bg-teal-100 text-teal-950 border-teal-300 font-extrabold'
+                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {tabItem.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {dashboardTab === 'samples' && (
+        <div role="tabpanel" id="panel-dashboard-samples" aria-labelledby="tab-dashboard-samples">
+          <SampleRegistryPanel mode="global" onOpenExperiment={onSelectExperiment} />
+        </div>
+      )}
+
+      {dashboardTab === 'compare' && (
+        <div role="tabpanel" id="panel-dashboard-compare" aria-labelledby="tab-dashboard-compare">
+          <RunComparisonPanel initialSeriesId={compareSeriesId} onOpenExperiment={onSelectExperiment} />
+        </div>
+      )}
+
+      {dashboardTab === 'projects' && (
+        <div
+          role="tabpanel"
+          id="panel-dashboard-projects"
+          aria-labelledby="tab-dashboard-projects"
+          className="space-y-4 sm:space-y-6"
+        >
       {/* TODAY IN THE LAB OPERATIONAL WORKBENCH (P0) */}
       {!isTrashView && (
         <TodayWorkbenchPanel onOpenExperimentAction={onSelectExperiment} />
@@ -751,16 +853,31 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                           )}
                         </div>
                       </div>
-                      {grp.items[0] && (
-                        <button
-                          type="button"
-                          onClick={() => openTemplateBuilder(grp.items[0].id)}
-                          className="text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2 rounded-xl flex items-center gap-1.5 min-h-[40px] cursor-pointer"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>+ Thêm mẻ vào loạt này</span>
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {grp.items.length >= 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCompareSeriesId(grp.key === '__ungrouped__' ? 'all' : grp.key);
+                              setDashboardTab('compare');
+                            }}
+                            className="text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200 px-3.5 py-2 rounded-xl flex items-center gap-1.5 min-h-[42px] cursor-pointer"
+                          >
+                            <Columns3 className="w-3.5 h-3.5 text-indigo-700" />
+                            <span>So sánh loạt này</span>
+                          </button>
+                        )}
+                        {grp.items[0] && (
+                          <button
+                            type="button"
+                            onClick={() => openTemplateBuilder(grp.items[0].id)}
+                            className="text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2 rounded-xl flex items-center gap-1.5 min-h-[42px] cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>+ Thêm mẻ vào loạt này</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div
@@ -829,6 +946,8 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
               )}
             </>
           )}
+        </div>
+      )}
         </div>
       )}
     </div>

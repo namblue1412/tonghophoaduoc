@@ -30,6 +30,11 @@ import {
   readAccountSummaryCache,
   writeAccountSummaryCache
 } from '../services/summaryCache.js';
+import {
+  collectAllUserSamples,
+  createSampleRecord,
+  normalizeSampleCode
+} from '../domain/sampleLineage.js';
 
 const ExperimentContext = createContext();
 
@@ -366,6 +371,7 @@ export const ExperimentProvider = ({ children }) => {
       nextAction: customMeta.nextAction || '',
       checkpoints: [],
       quickNotes: [],
+      samples: [],
       date: localDate(),
       status: 'draft',
       // Configurable units: 'g' / 'mol' or 'mg' / 'mmol'
@@ -537,7 +543,7 @@ export const ExperimentProvider = ({ children }) => {
           targetMW: '0',
           theoreticalYield: 0,
           yieldPercent: 0,
-          purityHplc: '0',
+          purityHplc: '',
           meltingPoint: '',
           productAppearance: '',
           fractionTlcImages: []
@@ -843,6 +849,124 @@ export const ExperimentProvider = ({ children }) => {
     [savingIdsVersion]
   );
 
+  // ============================================================================
+  // WAVE 2: SAMPLE REGISTRY, QR LINEAGE & ANALYTICAL RECORD LINKING
+  // ============================================================================
+  const allUserSamples = useMemo(
+    () => collectAllUserSamples(experiments),
+    [experiments]
+  );
+
+  const createExperimentSample = async (experimentId, sampleOptions = {}) => {
+    let target = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!target || target.inTrash) throw new Error('Không tìm thấy phản ứng hợp lệ để tạo mẫu.');
+    if (target._summaryOnly) {
+      target = (await hydrateFullExperiment(experimentId)) || target;
+    }
+
+    const allExistingCodes = allExperimentsRef.current
+      .filter((e) => !e.inTrash)
+      .flatMap((e) => asArray(e.samples).map((s) => s.sampleCode))
+      .filter(Boolean);
+
+    const newSample = createSampleRecord({
+      ...sampleOptions,
+      experiment: target,
+      allExistingCodes
+    });
+
+    await updateExperiment(experimentId, {
+      samples: [newSample, ...asArray(target.samples)]
+    });
+    return newSample;
+  };
+
+  const updateExperimentSample = async (experimentId, sampleId, patchFields = {}) => {
+    let target = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!target || target.inTrash) return;
+    if (target._summaryOnly) {
+      target = (await hydrateFullExperiment(experimentId)) || target;
+    }
+
+    if (patchFields.sampleCode) {
+      const candidateCode = normalizeSampleCode(patchFields.sampleCode);
+      const duplicate = allExperimentsRef.current
+        .filter((e) => !e.inTrash)
+        .flatMap((e) => asArray(e.samples))
+        .find((s) => s.id !== sampleId && normalizeSampleCode(s.sampleCode) === candidateCode);
+      if (duplicate) {
+        throw new Error(`Mã mẫu "${candidateCode}" đã được dùng cho mẫu khác.`);
+      }
+      patchFields = { ...patchFields, sampleCode: candidateCode };
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedSamples = asArray(target.samples).map((s) =>
+      s.id === sampleId ? { ...s, ...patchFields, updatedAt: nowIso } : s
+    );
+    return await updateExperiment(experimentId, { samples: updatedSamples });
+  };
+
+  const deleteExperimentSample = async (experimentId, sampleId) => {
+    let target = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!target || target.inTrash) return;
+    if (target._summaryOnly) {
+      target = (await hydrateFullExperiment(experimentId)) || target;
+    }
+    const updatedSamples = asArray(target.samples).filter((s) => s.id !== sampleId);
+    return await updateExperiment(experimentId, { samples: updatedSamples });
+  };
+
+  const attachAnalyticalResultToSample = async (experimentId, sampleId, recordInput = {}) => {
+    let target = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!target || target.inTrash) throw new Error('Không tìm thấy phản ứng gốc của mẫu.');
+    if (target._summaryOnly) {
+      target = (await hydrateFullExperiment(experimentId)) || target;
+    }
+    const matchedSample = asArray(target.samples).find((s) => s.id === sampleId);
+    if (!matchedSample) throw new Error('Không tìm thấy mẫu cần gắn kết quả.');
+
+    const nowIso = new Date().toISOString();
+    const newRecord = {
+      id: crypto.randomUUID(),
+      kind: recordInput.kind || 'HPLC',
+      sampleId: matchedSample.sampleCode,
+      sampleRefId: matchedSample.id,
+      method: String(recordInput.method || '').trim() || 'Chuẩn nội bộ',
+      expected: String(recordInput.expected || '').trim(),
+      found: String(recordInput.found || '').trim(),
+      solvent: String(recordInput.solvent || '').trim(),
+      instrument: String(recordInput.instrument || '').trim(),
+      notes: String(recordInput.notes || '').trim(),
+      attachments: asArray(recordInput.attachments),
+      observedAt: nowIso
+    };
+
+    const updatedSamples = asArray(target.samples).map((s) =>
+      s.id === sampleId ? { ...s, analysisStatus: 'analyzed', updatedAt: nowIso } : s
+    );
+
+    const patch = {
+      samples: updatedSamples,
+      analytics: {
+        records: [newRecord, ...asArray(target.analytics?.records)]
+      }
+    };
+
+    if (recordInput.syncHplcPurity && String(recordInput.hplcAreaPercent || '').trim() !== '') {
+      patch.columnAndYield = {
+        ...target.columnAndYield,
+        eppendorfYield: {
+          ...target.columnAndYield?.eppendorfYield,
+          purityHplc: String(recordInput.hplcAreaPercent).trim()
+        }
+      };
+    }
+
+    await updateExperiment(experimentId, patch);
+    return newRecord;
+  };
+
   // Export all user's data to JSON
   const exportAllToJson = () => {
     if (userExperiments.length === 0) {
@@ -938,6 +1062,11 @@ export const ExperimentProvider = ({ children }) => {
         removeExperimentCheckpoint,
         saveQuickBenchUpdate,
         hydrateFullExperiment,
+        allUserSamples,
+        createExperimentSample,
+        updateExperimentSample,
+        deleteExperimentSample,
+        attachAnalyticalResultToSample,
         uploadImage
       }}
     >

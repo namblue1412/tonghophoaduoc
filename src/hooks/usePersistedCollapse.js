@@ -32,6 +32,7 @@ export const ALL_SECTION_DEFAULTS = Object.freeze({
   'column.eppendorf': true,
 
   // Optional advanced sections
+  samples: true,
   medchemTools: false,
   productPurity: false
 });

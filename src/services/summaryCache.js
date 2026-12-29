@@ -67,6 +67,36 @@ export function extractExperimentSummary(experiment) {
     conditionLabel: experiment.conditionLabel || '',
     nextAction: experiment.nextAction || '',
     checkpoints: asArray(experiment.checkpoints),
+    quickNotes: asArray(experiment.quickNotes),
+    samples: asArray(experiment.samples).map((s) => ({
+      ...s,
+      // Strip any attached TLC base64 photo from fast summary cache
+      attachedTlc: s.attachedTlc
+        ? {
+            eluent: s.attachedTlc.eluent || '',
+            rf: s.attachedTlc.rf ?? '',
+            stainName: s.attachedTlc.stainName || '',
+            notes: s.attachedTlc.notes || '',
+            timestamp: s.attachedTlc.timestamp || ''
+          }
+        : null
+    })),
+    analytics: {
+      records: asArray(experiment.analytics?.records).map((r) => ({
+        id: r.id,
+        kind: r.kind || '',
+        sampleId: r.sampleId || '',
+        sampleRefId: r.sampleRefId || '',
+        method: r.method || '',
+        expected: r.expected || '',
+        found: r.found || '',
+        solvent: r.solvent || '',
+        instrument: r.instrument || '',
+        notes: r.notes || '',
+        observedAt: r.observedAt || '',
+        attachments: []
+      }))
+    },
     templateSource: experiment.templateSource || null,
     inTrash: Boolean(experiment.inTrash),
     trashedAt: experiment.trashedAt || null,

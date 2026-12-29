@@ -15,7 +15,7 @@ const fieldClass = 'w-full border border-slate-300 rounded-lg p-2 bg-white';
 const fmt = formatDecimal;
 const emptySolution = () => ({ concUnit: '', concentration: '', actualVolume: '', mw: '', density: '', concentrationBasis: '', nFactor: '' });
 const emptyColumn = () => ({ diameterCm: '', bedHeightCm: '', voidFraction: '', rfProduct: '', rfImpurity: '', fractionMl: '', endCV: '' });
-const emptyAnalysis = () => ({ kind: '', sampleId: '', method: '', expected: '', found: '', solvent: '', instrument: '', notes: '', attachments: [] });
+const emptyAnalysis = () => ({ kind: '', sampleId: '', sampleRefId: '', method: '', expected: '', found: '', solvent: '', instrument: '', notes: '', attachments: [] });
 const TABS = ['Cấu trúc & tỷ lượng', 'Dung dịch', 'Định danh sản phẩm', 'Thiết kế cột', 'GHS / SDS'];
 
 export function MedChemTools({ experiment, onChange }) {
@@ -141,9 +141,50 @@ export function MedChemTools({ experiment, onChange }) {
         <h3 className="font-bold">Pha loãng C₁V₁ = C₂V₂</h3><p>C₁ và C₂ cùng đơn vị; kết quả dựa trên thể tích cuối, không giả định thể tích trộn cộng được.</p><div className="grid grid-cols-3 gap-3">{[['stock', 'C₁'], ['final', 'C₂'], ['volume', 'V₂ cuối (mL)']].map(([key, label]) => <label key={key}>{label}<DecimalInput className={fieldClass} value={dilution[key]} inputMode="decimal" onChange={(e) => setDilution({ ...dilution, [key]: e.target.value })} /></label>)}</div><p>{decimal(dilution.stock) > 0 && decimal(dilution.final) > 0 && decimal(dilution.final) <= decimal(dilution.stock) && decimal(dilution.volume) > 0 ? `Lấy ${fmt(decimal(dilution.final) * decimal(dilution.volume) / decimal(dilution.stock))} mL dung dịch gốc; pha đến ${fmt(dilution.volume)} mL cuối.` : Object.values(dilution).some(Boolean) ? 'Cần 0<C₂≤C₁ và V₂>0.' : 'Nhập nồng độ và thể tích khi cần tính pha loãng.'}</p>
       </>}
       {tab === 2 && <>
+        {(experiment.samples || []).length > 0 && (
+          <label className="block text-xs sm:text-sm font-semibold text-teal-900 bg-teal-50 border border-teal-200 rounded-xl p-3">
+            Liên kết với mẫu đã đăng ký trong Sổ mẫu & QR (khuyên dùng để truy ngược nguồn gốc)
+            <select
+              className={`${fieldClass} mt-1.5 font-mono text-slate-900`}
+              value={analysis.sampleRefId || ''}
+              onChange={(e) => {
+                const refId = e.target.value;
+                const matched = (experiment.samples || []).find((s) => s.id === refId);
+                setAnalysis((prev) => ({
+                  ...prev,
+                  sampleRefId: refId,
+                  sampleId: matched ? matched.sampleCode : prev.sampleId
+                }));
+              }}
+            >
+              <option value="">— Nhập mã mẫu tự do bên dưới —</option>
+              {(experiment.samples || []).map((smp) => (
+                <option key={smp.id} value={smp.id}>
+                  {smp.sampleCode} · {smp.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="grid sm:grid-cols-3 gap-3"><label>Phép đo<select className={fieldClass} value={analysis.kind} onChange={(e) => setAnalysis({ ...analysis, kind: e.target.value })}><option value="">Chọn phép đo</option>{['NMR', 'HRMS', 'LC-MS', 'HPLC', 'Melting point'].map((kind) => <option key={kind}>{kind}</option>)}</select></label>{[['sampleId', 'Mã mẫu'], ['method', 'Phương pháp / bước sóng'], ['expected', 'Expected / lý thuyết'], ['found', 'Found / thực nghiệm'], ['solvent', 'Dung môi phổ'], ['instrument', 'Thiết bị']].map(([key, label]) => <label key={key}>{label}<input className={fieldClass} value={analysis[key]} onChange={(e) => setAnalysis({ ...analysis, [key]: e.target.value })} /></label>)}</div>
         <label>Nhận xét<textarea className={fieldClass} value={analysis.notes} onChange={(e) => setAnalysis({ ...analysis, notes: e.target.value })} /></label><label className="block">Phổ/tệp kết quả cục bộ<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.txt,.jdx,.dx" onChange={(e) => attachFiles(e).catch((err) => setError(err.message))} /></label><p>{analysis.attachments.map((a) => a.name).join(', ')}</p>
-        <button onClick={async () => { if (!analysis.kind || !analysis.sampleId.trim() || !analysis.method.trim()) { setError('Cần phép đo, mã mẫu và phương pháp.'); return; } const saved = await onChange({ analytics: { records: [...(experiment.analytics?.records || []), { ...analysis, id: crypto.randomUUID(), observedAt: new Date().toISOString() }] } }); if (saved?.success) setAnalysis(emptyAnalysis()); }}>Lưu kết quả định danh</button>
+        <button onClick={async () => {
+          if (!analysis.kind || !analysis.sampleId.trim() || !analysis.method.trim()) { setError('Cần phép đo, mã mẫu và phương pháp.'); return; }
+          const newRec = { ...analysis, id: crypto.randomUUID(), observedAt: new Date().toISOString() };
+          const updatedSamples = Array.isArray(experiment.samples)
+            ? experiment.samples.map((smp) =>
+                (analysis.sampleRefId && smp.id === analysis.sampleRefId) ||
+                smp.sampleCode === analysis.sampleId.trim().toUpperCase()
+                  ? { ...smp, analysisStatus: 'analyzed', updatedAt: new Date().toISOString() }
+                  : smp
+              )
+            : experiment.samples;
+          const saved = await onChange({
+            analytics: { records: [...(experiment.analytics?.records || []), newRec] },
+            ...(Array.isArray(updatedSamples) ? { samples: updatedSamples } : {})
+          });
+          if (saved?.success) setAnalysis(emptyAnalysis());
+        }}>Lưu kết quả định danh</button>
         {(experiment.analytics?.records || []).map((record) => <article key={record.id} className="border p-3 rounded-lg"><b>{record.kind} · {record.sampleId}</b><p>{record.method} · Expected: {record.expected || '—'} · Found: {record.found || '—'}</p><p>{record.notes}</p>{(record.attachments || []).map((file) => <button key={file.id} onClick={() => { const [header, data] = file.data.split(','); downloadBlob(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: file.type || 'application/octet-stream' }), file.name); }}>{file.name}</button>)}<button onClick={() => onChange({ analytics: { records: experiment.analytics.records.filter((r) => r.id !== record.id) } })}>Xóa kết quả</button></article>)}
       </>}
       {tab === 3 && <>

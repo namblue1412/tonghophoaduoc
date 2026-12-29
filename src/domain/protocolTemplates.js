@@ -522,6 +522,7 @@ export function buildExperimentsFromTemplate({
         intervals: []
       },
       tlcTimeline: [],
+      samples: [],
       analytics: { records: [] },
       reportProducts: [],
       workup: structuredClone(cleanWorkup),

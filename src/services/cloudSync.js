@@ -44,6 +44,13 @@ export function normalizeCloudRecord(raw, user) {
     // hide older records of the same signed-in email. This only normalizes the view.
     creatorId: user?.uid && ((ownerEmail && accountEmail && ownerEmail === accountEmail) || linkedLegacyOwner) ? user.uid : raw.creatorId,
     tlcTimeline: list(raw.tlcTimeline).map((p) => ({ ...p, spots: list(p.spots), images: p.images || { uv254: p.imageUrl || null } })),
+    samples: list(raw.samples).map((s) => ({
+      ...s,
+      lineage: {
+        ...(s.lineage || {}),
+        fractionNumbers: list(s.lineage?.fractionNumbers).map(Number).filter(Number.isFinite)
+      }
+    })),
     reportProducts: list(raw.reportProducts).map((p) => ({ ...p, plates: list(p.plates).map((t) => ({ ...t, images: t.images || {} })) })),
     columnAndYield: { ...group, fractionGroups: list(group.fractionGroups).map((g, i) => ({ ...g, id: g.id || `group-${i}`, fractionNumbers: list(g.fractionNumbers).map(Number) })) }
   };

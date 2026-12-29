@@ -48,6 +48,13 @@ export function deriveExperiment(exp) {
   intervals = intervals.map((it) => ({ ...it, durationSeconds: duration(it) }));
   return {
     ...exp, schemaVersion: 2, units, stoichiometry,
+    samples: asArray(exp.samples).map((s) => ({
+      ...s,
+      lineage: {
+        ...(s.lineage || {}),
+        fractionNumbers: asArray(s.lineage?.fractionNumbers).map(Number).filter(Number.isFinite)
+      }
+    })),
     checkpoints: asArray(exp.checkpoints),
     quickNotes: asArray(exp.quickNotes),
     equipment: asArray(exp.equipment), tlcTimeline: asArray(exp.tlcTimeline),

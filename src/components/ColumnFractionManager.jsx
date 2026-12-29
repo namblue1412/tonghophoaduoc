@@ -33,7 +33,8 @@ import {
   Clock,
   Calendar,
   ArrowRight,
-  Download
+  Download,
+  QrCode
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { parseDecimal } from './StoichiometryTable';
@@ -109,6 +110,7 @@ export const ColumnFractionManager = ({
   experimentTitle = '',
   columnData,
   onChange,
+  onQuickCreateSample,
   limitingMoles = 0,
   targetMW = 0,
   rawTargetMW = '',
@@ -1563,7 +1565,7 @@ export const ColumnFractionManager = ({
                   key={preset.label}
                   type="button"
                   onClick={() => handleApplyEluentPreset(preset)}
-                  className="text-[11px] bg-white hover:bg-teal-50 hover:text-teal-800 text-slate-600 px-2.5 py-1 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                  className="text-[11px] bg-white hover:bg-slate-100 hover:text-teal-800 hover:border-teal-300 text-slate-600 px-2.5 py-1 rounded-lg border border-slate-200 transition-colors cursor-pointer"
                 >
                   {preset.label}
                 </button>
@@ -1727,7 +1729,7 @@ export const ColumnFractionManager = ({
                         e.stopPropagation();
                         handleDeleteSpecificTube(f.number);
                       }}
-                      className="mt-1 w-full flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-700 py-2 no-print cursor-pointer"
+                      className="mt-1 w-full flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:border-rose-300 hover:text-rose-700 py-2 no-print cursor-pointer"
                       title={`Xóa F${f.number} thêm nhầm`}
                     >
                       <X className="w-3 h-3" />
@@ -2324,7 +2326,23 @@ export const ColumnFractionManager = ({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1.5 no-print">
+                          <div className="flex flex-wrap items-center gap-1.5 no-print">
+                            {onQuickCreateSample && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onQuickCreateSample({
+                                    originType: 'fraction_pool',
+                                    groupId: g.id
+                                  })
+                                }
+                                className="bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold px-2.5 py-1.5 rounded-xl flex items-center gap-1 shadow-2xs min-h-[38px] cursor-pointer"
+                                title="Tạo mã mẫu & nhãn QR cho nhóm phân đoạn gộp này để gửi HPLC/NMR hoặc lưu kho"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                                <span>+ Mẫu QR</span>
+                              </button>
+                            )}
                             {g.tlc && (
                               <button
                                 type="button"
@@ -2638,17 +2656,35 @@ export const ColumnFractionManager = ({
                     </div>
                   </div>
 
-                  {/* Delete Tube button if > 1 tube */}
-                  {tubes.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveTube(tube.id)}
-                      className="text-slate-400 hover:text-rose-500 p-2 rounded-lg no-print self-end md:self-center cursor-pointer"
-                      title="Xóa ống này"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                  {/* Quick Sample QR + Delete Tube buttons */}
+                  <div className="flex items-center gap-1.5 self-end md:self-center no-print">
+                    {onQuickCreateSample && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onQuickCreateSample({
+                            originType: 'purified',
+                            eppendorfTubeId: tube.id
+                          })
+                        }
+                        className="bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-xs font-bold px-2.5 py-1.5 rounded-xl flex items-center gap-1 min-h-[40px] cursor-pointer"
+                        title="Tạo mã mẫu sản phẩm & nhãn QR cho ống Eppendorf này"
+                      >
+                        <QrCode className="w-3.5 h-3.5 text-teal-700" />
+                        <span>+ Mẫu QR</span>
+                      </button>
+                    )}
+                    {tubes.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTube(tube.id)}
+                        className="text-slate-400 hover:text-rose-500 p-2 rounded-lg cursor-pointer min-h-[40px] min-w-[40px] flex items-center justify-center"
+                        title="Xóa ống này"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -2840,7 +2876,7 @@ export const ColumnFractionManager = ({
                 <div className="min-w-0">
                   {experimentCode && (
                     <div className="flex items-center gap-1.5 mb-0.5">
-                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-500 text-slate-950 px-2 py-0.5 rounded-md flex-shrink-0">
+                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-400 text-teal-950 px-2 py-0.5 rounded-md flex-shrink-0">
                         {experimentCode}
                       </span>
                       {experimentTitle && (
@@ -3261,7 +3297,7 @@ export const ColumnFractionManager = ({
                 <div className="min-w-0">
                   {experimentCode && (
                     <div className="flex items-center gap-1.5 mb-0.5">
-                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-500 text-slate-950 px-2 py-0.5 rounded-md flex-shrink-0">
+                      <span className="font-mono tabular-nums text-xs font-extrabold bg-teal-400 text-teal-950 px-2 py-0.5 rounded-md flex-shrink-0">
                         {experimentCode}
                       </span>
                       {experimentTitle && (

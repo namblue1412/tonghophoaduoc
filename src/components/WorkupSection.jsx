@@ -14,7 +14,8 @@ import {
   Wind,
   Scale,
   Plus,
-  Trash2
+  Trash2,
+  QrCode
 } from 'lucide-react';
 import { parseDecimal } from './StoichiometryTable';
 import { theoreticalMass as getTheoreticalMass } from '../domain/chemistry.js';
@@ -25,6 +26,7 @@ export const WorkupSection = ({
   experimentId,
   workupData,
   onChange,
+  onQuickCreateSample,
   massUnit = 'g',
   moleUnit = 'mol',
   limitingMoles = 0,
@@ -538,8 +540,24 @@ export const WorkupSection = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-center">
-                <label className="text-xs"><input type="checkbox" checked={workupData?.crudeMassSource === 'manual'} onChange={(e) => handleFieldChange('crudeMassSource', e.target.checked ? 'manual' : 'tubes')} /> Nhập tổng thủ công</label>
+              <div className="flex flex-wrap items-center gap-2 self-end sm:self-center">
+                {onQuickCreateSample && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onQuickCreateSample({
+                        originType: 'crude',
+                        crudeTubeId: normalizedCrudeTubes[0]?.id || ''
+                      })
+                    }
+                    className="bg-amber-800 hover:bg-amber-900 text-white text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 min-h-[44px] cursor-pointer no-print shadow-2xs"
+                    title="Tạo mã mẫu cắn thô và nhãn QR để dán lên bình/ống lưu cắn thô"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>+ Tạo mẫu cắn thô & QR</span>
+                  </button>
+                )}
+                <label className="text-xs text-amber-950 font-medium"><input type="checkbox" checked={workupData?.crudeMassSource === 'manual'} onChange={(e) => handleFieldChange('crudeMassSource', e.target.checked ? 'manual' : 'tubes')} /> Nhập tổng thủ công</label>
                 <DecimalInput
                   type="text"
                   inputMode="decimal"
@@ -592,7 +610,7 @@ export const WorkupSection = ({
                   key={text}
                   type="button"
                   onClick={() => handleFieldChange('residueAppearance', text)}
-                  className="text-[11px] bg-white hover:bg-teal-50 hover:text-teal-800 text-slate-700 px-2 py-1 rounded-md border border-slate-200 transition-colors"
+                  className="text-[11px] bg-white hover:bg-slate-100 hover:text-teal-800 hover:border-teal-300 text-slate-700 px-2 py-1 rounded-md border border-slate-200 transition-colors cursor-pointer"
                 >
                   {text}
                 </button>

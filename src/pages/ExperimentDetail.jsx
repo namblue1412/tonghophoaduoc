@@ -25,12 +25,14 @@ import {
   ChevronsUpDown,
   Trash2,
   RotateCcw,
-  Pin
+  Pin,
+  QrCode
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { useDevice } from '../context/DeviceContext';
 import { useBulkCollapseController, setPersistedCollapseValue } from '../hooks/usePersistedCollapse';
 import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
+import { SampleRegistryPanel } from '../components/SampleRegistryPanel.jsx';
 import { ApparatusPreparation } from '../components/ApparatusPreparation';
 import { StoichiometryTable, parseDecimal } from '../components/StoichiometryTable';
 import { ReactionTimer } from '../components/ReactionTimer';
@@ -116,7 +118,8 @@ export const ExperimentDetail = ({
     togglePinExperiment,
     addExperimentCheckpoint,
     completeExperimentCheckpoint,
-    removeExperimentCheckpoint
+    removeExperimentCheckpoint,
+    createExperimentSample
   } = useExperiment();
 
   const { isIPhone, isIPad, isMac } = useDevice();
@@ -128,6 +131,7 @@ export const ExperimentDetail = ({
   } = useBulkCollapseController(activeExperiment?.id);
 
   const [saveToast, setSaveToast] = useState(false);
+  const [sampleCreatedToast, setSampleCreatedToast] = useState(null);
   const [activeNav, setActiveNav] = useState('stoichiometry');
   const [tlcAutoOpenToken, setTlcAutoOpenToken] = useState(null);
   // viewMode: 'all' (full scroll) | 'focus' (single step focus - great for iPad & iPhone)
@@ -415,6 +419,16 @@ export const ExperimentDetail = ({
     setTimeout(() => setSaveToast(false), 2500);
   };
 
+  const handleQuickCreateSample = async (opts = {}) => {
+    if (!activeExperiment?.id || !createExperimentSample) return;
+    const sample = await createExperimentSample(activeExperiment.id, opts);
+    if (sample) {
+      setPersistedCollapseValue(activeExperiment.id, 'samples', true);
+      setSampleCreatedToast(sample);
+      setTimeout(() => setSampleCreatedToast(null), 5000);
+    }
+  };
+
   const handleStageSelect = (sectionId, navName) => {
     setActiveNav(navName);
     if (viewMode === 'all') {
@@ -500,7 +514,23 @@ export const ExperimentDetail = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPersistedCollapseValue(activeExperiment.id, 'samples', true);
+                if (viewMode === 'focus') setActiveNav('column');
+                setTimeout(() => {
+                  document.getElementById('section-samples')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 40);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-900 text-xs font-bold flex items-center gap-1.5 min-h-[40px] cursor-pointer transition-colors"
+              title="Mở Sổ mẫu truy xuất & Nhãn QR của phản ứng này"
+            >
+              <QrCode className="w-3.5 h-3.5 text-teal-700" />
+              <span>Sổ mẫu & QR ({(activeExperiment.samples || []).length})</span>
+            </button>
+
             <button
               type="button"
               onClick={() => togglePinExperiment(activeExperiment.id)}
@@ -566,6 +596,32 @@ export const ExperimentDetail = ({
           />
         </div>
       </div>
+
+      {sampleCreatedToast && (
+        <div
+          role="status"
+          className="bg-emerald-50 border border-emerald-300 text-emerald-950 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold no-print shadow-xs"
+        >
+          <div className="flex items-center gap-2">
+            <QrCode className="w-4 h-4 text-emerald-700 flex-shrink-0" />
+            <span>
+              Đã tạo mã mẫu <strong className="font-mono">{sampleCreatedToast.sampleCode}</strong> ({sampleCreatedToast.label}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (viewMode === 'focus') setActiveNav('column');
+              setTimeout(() => {
+                document.getElementById('section-samples')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 40);
+            }}
+            className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-xl min-h-[38px] cursor-pointer"
+          >
+            Xem mẫu & In nhãn QR
+          </button>
+        </div>
+      )}
 
       <ExperimentReport experiment={activeExperiment} full={printFull} sections={reportSections} preview={reportPreview} onClose={() => setReportPreview(false)} />
       <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
@@ -686,6 +742,7 @@ export const ExperimentDetail = ({
             experimentId={activeExperiment.id}
             workupData={activeExperiment.workup}
             onChange={handleWorkupChange}
+            onQuickCreateSample={activeExperiment.inTrash ? undefined : handleQuickCreateSample}
             massUnit={activeExperiment.units?.mass || 'g'}
             moleUnit={activeExperiment.units?.mole || 'mol'}
             limitingMoles={limitingMoles}
@@ -704,6 +761,7 @@ export const ExperimentDetail = ({
             experimentTitle={activeExperiment.title}
             columnData={activeExperiment.columnAndYield}
             onChange={handleColumnChange}
+            onQuickCreateSample={activeExperiment.inTrash ? undefined : handleQuickCreateSample}
             limitingMoles={limitingMoles}
             targetMW={targetMW}
             limitingCoefficient={limitingReagent?.stoichCoefficient ?? 1}
@@ -715,6 +773,9 @@ export const ExperimentDetail = ({
             moleUnit={activeExperiment.units?.mole || 'mol'}
           />
           <ProductPuritySection key={`purity-${activeExperiment.id}`} experiment={activeExperiment} onChange={(patch) => updateExperiment(activeExperiment.id, patch)} />
+          <div id="section-samples" className="scroll-mt-28 mt-4 sm:mt-6">
+            <SampleRegistryPanel mode="experiment" experiment={activeExperiment} />
+          </div>
         </section>
       )}
 
