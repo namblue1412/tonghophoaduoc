@@ -1,3 +1,7 @@
+import { ReactionMatrixModal } from './components/ReactionMatrixModal';
+import { SharedTlcModal } from './components/SharedTlcModal';
+import { ProjectOrganizerModal } from './components/ProjectOrganizerModal';
+import { ChemicalLibraryModal, ScaleExperimentModal } from './components/ChemicalLibraryModal';
 import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ExperimentProvider, useExperiment } from './context/ExperimentContext';
@@ -9,7 +13,7 @@ import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DemoControls } from './components/DemoControls';
 import { TemplateRunModal } from './components/TemplateRunModal';
-import { PlusCircle, X, FlaskConical, Beaker, Copy } from 'lucide-react';
+import { PlusCircle, X, FlaskConical, Beaker } from 'lucide-react';
 
 function AppContent() {
   const {
@@ -18,11 +22,16 @@ function AppContent() {
     activeExperimentId,
     setActiveExperimentId,
     createNewExperiment,
-    openTemplateBuilder
+    openReactionMatrixModal, openTemplateBuilder
   } = useExperiment();
 
   const { currentUser, loading, isAuthModalOpen, setIsAuthModalOpen } = useAuth();
 
+  const [comparison, setComparison] = useState(null);
+  const showComparison = ids => {
+    setComparison({ ids });
+    setCurrentView('dashboard');
+  };
   const [currentView, setCurrentView] = useState('dashboard'); // 'dashboard' | 'detail'
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [launchIntent, setLaunchIntent] = useState(null);
@@ -80,6 +89,11 @@ function AppContent() {
 
     try {
       const seriesTrim = newSeriesName.trim();
+      const matches = experiments.filter(e => e.seriesId && e.seriesName?.trim() === seriesTrim && (e.projectName || '').trim() === newProjectName.trim());
+      if (seriesTrim && new Set(matches.map(e => e.seriesId)).size > 1) {
+        alert('Có nhiều loạt trùng tên. Hãy để trống và chọn loạt trong Gom dự án.');
+        return;
+      }
       await createNewExperiment({
         code: newCode.trim() || 'SYN-EXP',
         title: newTitle.trim(),
@@ -88,7 +102,7 @@ function AppContent() {
         targetName: newTargetName.trim() || 'Sản phẩm mục tiêu',
         projectName: newProjectName.trim(),
         ...(seriesTrim
-          ? { seriesId: `SER-${crypto.randomUUID().slice(0, 8)}`, seriesName: seriesTrim }
+          ? { seriesId: matches[0]?.seriesId || `SER-${crypto.randomUUID().slice(0, 8)}`, seriesName: seriesTrim }
           : {}),
         creatorId: currentUser?.uid || null,
         creatorEmail: currentUser?.email || null,
@@ -104,6 +118,7 @@ function AppContent() {
   };
 
   const handleSelectExperiment = (id, intent = null) => {
+    setComparison(null);
     setActiveExperimentId(id);
     setLaunchIntent(intent);
     setCurrentView('detail');
@@ -139,12 +154,12 @@ function AppContent() {
       <main className="flex-1 pb-16">
         <ErrorBoundary onReset={() => setCurrentView('dashboard')}>
           {currentView === 'dashboard' || !activeExperiment ? (
-            <Dashboard
+            <Dashboard key={currentUser?.uid} comparison={comparison}
               onSelectExperiment={handleSelectExperiment}
               onOpenNewModal={handleOpenNewModal}
             />
           ) : (
-            <ExperimentDetail
+            <ExperimentDetail key={activeExperiment.id}
               onBackToDashboard={() => {
                 setLaunchIntent(null);
                 setCurrentView('dashboard');
@@ -201,6 +216,19 @@ function AppContent() {
             </div>
 
             <form onSubmit={handleCreateConfirm} className="space-y-4">
+              <div className="grid gap-2 text-sm text-teal-800">
+                <button type="button" className="border rounded-xl min-h-[44px]" onClick={() => { setNewModalOpen(false); openReactionMatrixModal({mode:'blank'}); }}>Ma trận khảo sát nhiều điều kiện</button>
+                <button type="button" className="border rounded-xl min-h-[44px]" onClick={() => { setNewModalOpen(false); openTemplateBuilder(null); }}>Từ mẫu quy trình đã lưu</button>
+              </div>
+              {experiments.length>0 && <select defaultValue="" aria-label="Tạo từ phản ứng cũ" className="w-full rounded-xl border p-3 text-sm" onChange={e=>{
+                if (!e.target.value) return;
+                setNewModalOpen(false);
+                openTemplateBuilder(e.target.value);
+              }}>
+                <option value="">Tạo từ phản ứng cũ…</option>
+                {experiments.map(e=><option key={e.id} value={e.id}>{e.code} · {e.title}</option>)}
+              </select>}
+              <h3 className="font-bold text-slate-800">Phản ứng trắng</h3>
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-1">
                   <label className="text-xs font-bold text-slate-700 block mb-1">
@@ -308,20 +336,6 @@ function AppContent() {
                 </div>
               </div>
 
-              {(experiments.length > 0) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewModalOpen(false);
-                    openTemplateBuilder(experiments[0]?.id || null);
-                  }}
-                  className="w-full bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 rounded-xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-center gap-2 min-h-[44px] cursor-pointer transition-colors"
-                >
-                  <Copy className="w-4 h-4 text-teal-700" />
-                  <span>Tạo từ Mẫu quy trình có sẵn hoặc tạo Loạt so sánh A / B / C</span>
-                </button>
-              )}
-
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -344,6 +358,11 @@ function AppContent() {
       )}
 
       {/* CONTROLLED PROTOCOL TEMPLATE & A/B/C SERIES BUILDER MODAL */}
+      <ReactionMatrixModal onRunsCreated={runs => runs?.length && handleSelectExperiment(runs[0].id)} onOpenCompareForIds={showComparison} />
+      <ProjectOrganizerModal onTemporaryCompare={showComparison} />
+      <SharedTlcModal />
+      <ChemicalLibraryModal key={currentUser?.uid} />
+      <ScaleExperimentModal onCreated={run => run && handleSelectExperiment(run.id)} />
       <TemplateRunModal
         onRunsCreated={(runs) => {
           if (runs?.length === 1) {

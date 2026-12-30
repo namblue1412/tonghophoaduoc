@@ -1091,12 +1091,13 @@ export const ExperimentProvider = ({ children }) => {
 
   const unarchiveExperiments = async (ids = []) => {
     const list = [...new Set(asArray(ids).filter(Boolean))];
-    const saved = [];
+    const saved = [], failed = [], pending = [];
     for (const id of list) {
       const res = await updateExperiment(id, { archived: false, archivedAt: null });
-      if (res?.success) saved.push(id);
+      if (res?.success) (res.pending ? pending : saved).push(id);
+      else failed.push({code:allExperimentsRef.current.find(e=>e.id===id)?.code || id, reason:res?.error?.message || 'Không thể khôi phục'});
     }
-    return { saved };
+    return { saved, failed, pending };
   };
 
   // ============================================================================
@@ -1114,6 +1115,11 @@ export const ExperimentProvider = ({ children }) => {
       const current = allExperimentsRef.current.find((e) => e.id === row.id);
       if (current?.lastGroupingOpId === preview.operationId) {
         report.saved.push(row.code);
+        continue;
+      }
+      if (!current || current._summaryOnly || current.inTrash ||
+          Object.entries(row.undoRecord.before).some(([key,value]) => (current[key] || '') !== value)) {
+        report.conflicts.push({id:row.id, code:row.code, message:'Dữ liệu đã thay đổi hoặc chưa tải đủ. Hãy xem lại trước khi gom.'});
         continue;
       }
       const res = await updateExperiment(row.id, row.patch);
@@ -1328,6 +1334,10 @@ export const ExperimentProvider = ({ children }) => {
       if (target._summaryOnly) {
         target = (await hydrateFullExperiment(expId)) || target;
       }
+      if (target._summaryOnly) {
+        report.failed.push({id:expId, code:target.code, reason:'Chưa tải đủ dữ liệu TLC'});
+        continue;
+      }
       const projected = projectSharedPlateForExperiment(sharedPlate, target);
       const existingTimeline = asArray(target.tlcTimeline);
       const existsIdx = existingTimeline.findIndex(
@@ -1385,6 +1395,10 @@ export const ExperimentProvider = ({ children }) => {
 
     for (const exp of preview.valid) {
       let full = exp._summaryOnly ? (await hydrateFullExperiment(exp.id)) || exp : exp;
+      if (full._summaryOnly) {
+        report.failed.push({id:exp.id,code:exp.code,reason:'Chưa tải đủ lịch sử'});
+        continue;
+      }
       const patch = buildBulkTimerPatchForExperiment(full, {
         action,
         actionIso,
@@ -1427,6 +1441,10 @@ export const ExperimentProvider = ({ children }) => {
         target = (await hydrateFullExperiment(id)) || target;
       }
 
+      if (target._summaryOnly) {
+        report.failed.push({id,code:target.code,reason:'Chưa tải đủ dữ liệu'});
+        continue;
+      }
       const patch = {};
       if (String(temperature || '').trim() || String(stirringSpeed || '').trim()) {
         patch.reactionTimer = {

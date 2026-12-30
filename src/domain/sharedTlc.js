@@ -118,7 +118,7 @@ export function buildSharedTlcPlate({
       order: idx + 1,
       laneType: lane.laneType || (lane.experimentId ? 'reaction' : 'sm'),
       label: String(lane.label || `Lane ${idx + 1}`).trim(),
-      experimentId: lane.experimentId || null,
+      experimentId: lane.unlinkedFromExperiment ? null : lane.experimentId || null,
       experimentCode: lane.experimentCode || '',
       sampleId: lane.sampleId || null,
       sampleCode: lane.sampleCode || '',

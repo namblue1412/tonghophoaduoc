@@ -203,6 +203,13 @@ export function ReactionMatrixModal({ onRunsCreated, onOpenCompareForIds }) {
   };
 
   const handleCreateBatch = async () => {
+    const remaining = evaluation.experiments.filter(e=>!alreadySavedIds.has(e.id));
+    const codes = remaining.map(e=>e.code.trim().toUpperCase());
+    if (matrix.columns.some(c=>!c.code.trim()) || codes.some(c=>!c) || new Set(codes).size!==codes.length ||
+        experiments.some(e=>codes.includes(e.code?.trim().toUpperCase()))) {
+      setFeedback({error:true,message:'Mã mẻ bị trùng hoặc để trống. Hãy sửa trước khi lưu.'});
+      return;
+    }
     if (!matrix.title.trim()) {
       setFeedback({ error: true, message: 'Vui lòng nhập tên phản ứng / loạt khảo sát.' });
       return;
@@ -312,7 +319,7 @@ export function ReactionMatrixModal({ onRunsCreated, onOpenCompareForIds }) {
               <input
                 type="text"
                 value={matrix.title}
-                onChange={(e) => setMatrix({ ...matrix, title: e.target.value, seriesName: matrix.seriesName || e.target.value })}
+                onChange={(e) => setMatrix({ ...matrix, title: e.target.value })}
                 placeholder="VD: Khảo sát điều kiện Amid hóa D1"
                 className="w-full mt-1 bg-white border border-slate-300 rounded-xl px-3 py-2 font-semibold min-h-[42px]"
               />
@@ -456,7 +463,9 @@ export function ReactionMatrixModal({ onRunsCreated, onOpenCompareForIds }) {
                         onFocus={() => setActiveChemSuggestRowId(row.id)}
                         onChange={(e) => {
                           setActiveChemSuggestRowId(row.id);
-                          updateSharedReagent(row.id, { name: e.target.value });
+                          updateSharedReagent(row.id, {name:e.target.value, ...(row.name ? {
+                            mw:'',formula:'',cas:'',smiles:'',labelPurity:'',sourceSampleRef:null
+                          } : {})});
                         }}
                         placeholder={isSolvent ? 'Tên dung môi chung (VD: DMF)...' : 'Tên hóa chất (gõ để gợi ý)...'}
                         className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold min-h-[38px]"

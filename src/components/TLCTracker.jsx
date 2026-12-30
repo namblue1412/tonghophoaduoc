@@ -62,7 +62,7 @@ export const TLCTracker = ({
   onChange,
   currentTimerSeconds = 0
 }) => {
-  const { uploadImage } = useExperiment();
+  const { uploadImage, openSharedTlcModal, unlinkExperimentFromSharedTlc } = useExperiment();
   const [isMainOpen, , toggleMainOpen] = usePersistedCollapse(experimentId, 'tlc', true);
   const sortedTlcList = sortReactionTlcNewestFirst(tlcList);
   const [modalOpen, setModalOpen] = useState(false);
@@ -490,6 +490,7 @@ export const TLCTracker = ({
 
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print">
+      <button type="button" className="no-print min-h-[44px] px-4 text-teal-800 font-bold" onClick={()=>openSharedTlcModal({selectedIds:[experimentId],focusExperimentId:experimentId})}>+ TLC chung nhiều mẻ</button>
       {/* Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div
@@ -610,7 +611,7 @@ export const TLCTracker = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleOpenEditModal(plate)}
+                        onClick={() => plate.isSharedPlate ? openSharedTlcModal({existingPlate:plate,focusExperimentId:experimentId}) : handleOpenEditModal(plate)}
                         className="text-slate-500 hover:text-teal-700 p-2 rounded-xl hover:bg-teal-50 transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
                         title="Chỉnh sửa thông tin bản mỏng"
                       >
@@ -618,11 +619,17 @@ export const TLCTracker = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeletePlate(plate.id)}
+                        onClick={async() => {
+                          if (!plate.isSharedPlate) return handleDeletePlate(plate.id);
+                          if (!confirm('Gỡ TLC chung khỏi mẻ này?')) return;
+                          const results = await unlinkExperimentFromSharedTlc(plate.sharedTlcId || plate.id,experimentId);
+                          if (!results.length || results.some(r=>!r?.success)) alert('Chưa gỡ được đầy đủ liên kết TLC.');
+                          else if (results.some(r=>r.pending)) alert('Chờ đồng bộ');
+                        }}
                         className="text-slate-500 hover:text-rose-700 p-2 rounded-xl hover:bg-rose-50 transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
-                        title="Xóa bản mỏng này"
+                        title={plate.isSharedPlate?"Gỡ khỏi mẻ":"Xóa bản mỏng này"}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {plate.isSharedPlate ? "Gỡ" : <Trash2 className="w-4 h-4" />}
                       </button>
                     </div>
                   </div>
@@ -784,6 +791,12 @@ export const TLCTracker = ({
                   {/* Details Card */}
                   <div className="p-4 space-y-3 bg-white">
                     {/* Rf Spots Table */}
+                    {plate.isSharedPlate && <div className="p-3 bg-teal-50 text-teal-900 rounded-xl text-sm">
+                      <strong>TLC chung</strong>
+                      {Object.values(plate.lanes || {}).map(lane=><p key={lane.id} className={lane.experimentId===experimentId?'font-bold':''}>
+                        {lane.label} · {lane.experimentCode} · Rf {Object.values(lane.spots || {}).map(v=>v.rf==null?'—':formatDecimal(v.rf)).join(' / ')} {lane.notes}
+                      </p>)}
+                    </div>}
                     {plate.spots && plate.spots.length > 0 && (
                       <div className="bg-slate-50 rounded-2xl p-2.5 border border-slate-200 space-y-1">
                         {plate.spots.map((spot, spIdx) => (

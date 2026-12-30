@@ -44,9 +44,9 @@ export function SharedTlcModal() {
   const isOpen = Boolean(sharedTlcModalConfig);
   const existingPlate = sharedTlcModalConfig?.existingPlate || null;
 
-  const [eluent, setEluent] = useState('Hexan : EtOAc (3 : 1)');
-  const [stainName, setStainName] = useState('Vanillin / H2SO4');
-  const [solventFrontMm, setSolventFrontMm] = useState('50');
+  const [eluent, setEluent] = useState('');
+  const [stainName, setStainName] = useState('');
+  const [solventFrontMm, setSolventFrontMm] = useState('');
   const [captureDatetime, setCaptureDatetime] = useState('');
   const [timestampModified, setTimestampModified] = useState(false);
   const [generalNotes, setGeneralNotes] = useState('');
@@ -54,17 +54,19 @@ export function SharedTlcModal() {
   const [lanes, setLanes] = useState([]);
   const [uploadingSlot, setUploadingSlot] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [plateId,setPlateId] = useState('');
   const [feedback, setFeedback] = useState(null);
 
   useEffect(() => {
     if (!sharedTlcModalConfig) return;
     setFeedback(null);
+    setPlateId(existingPlate?.sharedTlcId || existingPlate?.id || 'stlc-'+crypto.randomUUID());
     setTimestampModified(false);
 
     if (existingPlate) {
-      setEluent(existingPlate.eluent || 'Hexan : EtOAc (3 : 1)');
-      setStainName(existingPlate.stainName || 'Vanillin / H2SO4');
-      setSolventFrontMm(String(existingPlate.solventFrontMm || '50'));
+      setEluent(existingPlate.eluent || '');
+      setStainName(existingPlate.stainName || '');
+      setSolventFrontMm(String(existingPlate.solventFrontMm || ''));
       setCaptureDatetime(toLocalDatetimeInput(existingPlate.timestamp));
       setGeneralNotes(existingPlate.generalNotes || '');
       setImages({
@@ -83,9 +85,9 @@ export function SharedTlcModal() {
       .map((id) => experiments.find((e) => e.id === id))
       .filter(Boolean);
 
-    setEluent('Hexan : EtOAc (3 : 1)');
-    setStainName('Vanillin / H2SO4');
-    setSolventFrontMm('50');
+    setEluent('');
+    setStainName('');
+    setSolventFrontMm('');
     setCaptureDatetime(toLocalDatetimeInput(new Date().toISOString()));
     setGeneralNotes('');
     setImages({ uv254: null, uv365: null, reagent: null });
@@ -227,7 +229,7 @@ export function SharedTlcModal() {
           : new Date().toISOString();
 
       const report = await saveSharedTlcPlate({
-        existingPlate,
+        sharedTlcId:plateId, existingPlate,
         timestamp: explicitIso,
         overrideTimestamp: timestampModified,
         eluent,

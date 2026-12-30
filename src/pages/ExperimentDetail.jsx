@@ -1,3 +1,5 @@
+import { useAuth } from '../context/AuthContext';
+import { readAccountResumeMap, writeExperimentResumeState, resolveSafeExperimentResume, isUserActivelyTypingInField } from '../hooks/useResumeProgress';
 import { useDialogKeys } from '../hooks/useDialogKeys.js';
 import { formatDecimal } from '../domain/display.js';
 import React, { useState, useEffect } from 'react';
@@ -107,6 +109,7 @@ export const ExperimentDetail = ({
   onClearLaunchIntent
 }) => {
   const {
+    addExperimentsToToday, openReactionMatrixModal, openScaleModal, archiveExperiments, unarchiveExperiments,
     activeExperiment,
     updateExperiment,
     duplicateExperiment,
@@ -122,7 +125,8 @@ export const ExperimentDetail = ({
     createExperimentSample
   } = useExperiment();
 
-  const { isIPhone, isIPad, isMac } = useDevice();
+  const { currentUser } = useAuth();
+  const { deviceType, isIPhone, isIPad, isMac } = useDevice();
   const {
     areAllMainExpanded,
     areAllMainCollapsed,
@@ -138,6 +142,40 @@ export const ExperimentDetail = ({
   // viewMode: 'all' (full scroll) | 'focus' (single step focus - great for iPad & iPhone)
   const [viewMode, setViewMode] = useState('all');
 
+  const uid = currentUser?.uid;
+  const id = activeExperiment?.id;
+  const remember = patch => writeExperimentResumeState(uid, id, patch, {deviceType});
+  useEffect(() => {
+    if (!id || activeExperiment._summaryOnly) return;
+    const saved = resolveSafeExperimentResume(activeExperiment, readAccountResumeMap(uid,deviceType)[id]);
+    if (!saved || (launchIntent && !launchIntent.restoreScroll)) return;
+    setViewMode(saved.viewMode);
+    setActiveNav(saved.activeNav);
+    const timer = setTimeout(() => {
+      if (isUserActivelyTypingInField()) return;
+      const tube = document.getElementById('tube-'+saved.validFractionNumber);
+      if (tube) tube.scrollIntoView({block:'center'});
+      else if (saved.fallbackToPurification || saved.validFractionNumber)
+        document.getElementById('section-column')?.scrollIntoView();
+      else window.scrollTo(0,saved.scrollY);
+    },100);
+    return () => clearTimeout(timer);
+  }, [id,uid,deviceType,activeExperiment?._summaryOnly]);
+  useEffect(() => {
+    if (!id || activeExperiment._summaryOnly) return;
+    let timer;
+    const save = () => remember({activeNav,viewMode,scrollY:window.scrollY,
+      ...(activeNav !== 'column' ? {lastFractionNumber:null} : {})});
+    const scroll = () => { clearTimeout(timer); timer=setTimeout(save,250); };
+    window.addEventListener('scroll',scroll);
+    window.addEventListener('pagehide',save);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('scroll',scroll);
+      window.removeEventListener('pagehide',save);
+    };
+  }, [id,uid,deviceType,viewMode,activeNav,activeExperiment?._summaryOnly]);
+
   // Execute direct 1-tap launch intents from "Hôm nay ở lab" (e.g. jump straight to TLC capture!)
   useEffect(() => {
     if (!launchIntent || !activeExperiment?.id) return;
@@ -148,8 +186,9 @@ export const ExperimentDetail = ({
       setTlcAutoOpenToken(launchIntent.token || Date.now());
     }
     const stageMeta = WORKFLOW_STAGES.find((s) => s.id === targetStage);
-    if (stageMeta) {
+    if (stageMeta && !launchIntent.restoreScroll) {
       setTimeout(() => {
+        if (isUserActivelyTypingInField()) return;
         document.getElementById(stageMeta.sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 40);
     }
@@ -435,6 +474,7 @@ export const ExperimentDetail = ({
   };
 
   const handleStageSelect = (sectionId, navName) => {
+    remember({activeNav:navName,viewMode,lastFractionNumber:null});
     setActiveNav(navName);
     if (viewMode === 'all') {
       setTimeout(() => {
@@ -670,6 +710,17 @@ export const ExperimentDetail = ({
         </div>
       )}
 
+      {!activeExperiment.inTrash && <div className="no-print flex flex-wrap gap-2 text-sm text-teal-900 [&_button]:bg-teal-50 [&_button]:rounded-xl [&_button]:px-3 [&_button]:min-h-[44px]">
+        {!activeExperiment.archived && <button onClick={()=>addExperimentsToToday([id])}>+ Hôm nay</button>}
+        <button onClick={()=>openReactionMatrixModal({sourceExperiment:activeExperiment})}>Ma trận từ mẻ này</button>
+        <button onClick={()=>openScaleModal(id)}>Đổi quy mô</button>
+        <button onClick={async()=>{
+          const res = await (activeExperiment.archived ? unarchiveExperiments : archiveExperiments)([id]);
+          const problem = res.blocked?.[0] || res.failed?.[0];
+          if (problem) alert(problem.reason);
+          else if (res.pending?.length) alert('Chờ đồng bộ');
+        }}>{activeExperiment.archived?'Khôi phục':'Lưu trữ'}</button>
+      </div>}
       <ExperimentReport experiment={activeExperiment} full={printFull} sections={reportSections} preview={reportPreview} onClose={() => setReportPreview(false)} />
       <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap gap-2 sm:gap-3">
@@ -802,7 +853,7 @@ export const ExperimentDetail = ({
 
       {(viewMode === 'all' || activeNav === 'column') && (
         <section id="section-column" className="scroll-mt-28">
-          <ColumnFractionManager
+          <ColumnFractionManager onFractionTouched={n=>{setActiveNav("column"); remember({activeNav:"column",lastFractionNumber:n,viewMode});}}
             experimentId={activeExperiment.id}
             experimentCode={activeExperiment.code}
             experimentTitle={activeExperiment.title}

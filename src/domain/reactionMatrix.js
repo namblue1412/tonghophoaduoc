@@ -589,7 +589,7 @@ export function evaluateReactionMatrix(
     const condSummary = [...new Set(conditionParts.filter(Boolean))].join(' · ');
 
     const exp = deriveExperiment({
-      id: `EXP-${crypto.randomUUID()}`,
+      id: `EXP-${col.colId || crypto.randomUUID()}`,
       code: runCode,
       title: String(matrixState.title || 'Khảo sát điều kiện phản ứng').trim(),
       projectId: matrixState.projectId || '',

@@ -1,3 +1,6 @@
+import { useExperiment } from '../context/ExperimentContext';
+import { replaceReagentChemical } from '../domain/chemistry';
+import { searchChemicalLibrary } from '../domain/chemicalLibrary';
 import { DecimalInput } from './DecimalInput.jsx';
 import { formatDecimal, emptyReagentInputs } from '../domain/display.js';
 import React, { useState } from 'react';
@@ -39,6 +42,16 @@ export const StoichiometryTable = ({
   const [isSolventOpen, , toggleSolventOpen] = usePersistedCollapse(experimentId, 'stoichiometry.solvent', true);
   const massUnit = units?.mass || 'g'; // 'g' | 'mg'
   const moleUnit = units?.mole || 'mol'; // 'mol' | 'mmol'
+  const {chemicalLibrary,setChemLibraryModalOpen} = useExperiment();
+  const [suggestId,suggest] = useState(null);
+  const suggestions = row => suggestId===row.id && row.name?.trim() &&
+    searchChemicalLibrary(chemicalLibrary,row.name).matches.slice(0,5).map(item=>
+      <button type="button" key={item.id} className="block min-h-[44px] px-2 bg-teal-50 text-left text-sm text-teal-900" onClick={()=>{
+        if ((row.actualMass || row.actualVolume || row.notes) && !confirm('Đổi chất sẽ xóa số đo và ghi chú của dòng này. Tiếp tục?')) return;
+        const clean = replaceReagentChemical(row,{...item,type:row.type,sourceSampleRef:item.synthesizedFrom},{units});
+        handleRowPatch(row.id,{...clean,density:''},true);
+        suggest(null);
+      }}>{item.name} · {item.formula} · MW {item.mw} {item.lotNumber}</button>);
   const [unitToast, setUnitToast] = useState(null);
   const [ipadTableMode, setIpadTableMode] = useState(false);
   const convertMedium = (row, unit, basis = row.concentrationBasis) => {
@@ -82,10 +95,10 @@ export const StoichiometryTable = ({
   ];
 
   // Atomic multi-field row update (prevents stale closure overwrites)
-  const handleRowPatch = (id, patch) => {
+  const handleRowPatch = (id, patch, replace = false) => {
     const updated = reagents.map((r) => {
       if (r.id !== id) return r;
-      const nextRow = { ...r };
+      const nextRow = replace ? {} : { ...r };
       Object.entries(patch).forEach(([field, rawValue]) => {
         nextRow[field] =
           NUMERIC_FIELDS.includes(field) && typeof rawValue === 'string'
@@ -479,6 +492,7 @@ export const StoichiometryTable = ({
 
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden card-print space-y-0">
+      <button type="button" className="no-print min-h-[44px] px-4 text-teal-800 font-bold" onClick={()=>setChemLibraryModalOpen(true)}>Thư viện hóa chất</button>
       {/* Module Header */}
       <div className="bg-slate-900 border-b border-slate-800 text-white p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div
@@ -853,11 +867,12 @@ export const StoichiometryTable = ({
                 <div className="space-y-1">
                   <input
                     type="text"
-                    value={row.name || ''}
+                    onFocus={()=>suggest(row.id)} value={row.name || ''}
                     onChange={(e) => handleCellChange(row.id, 'name', e.target.value)}
                     placeholder="Tên hóa chất (VD: 4-hydroxycoumarin)..."
                     className="w-full bg-slate-50 focus:bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none min-h-[44px]"
                   />
+                      {suggestions(row)}
                   <input
                     type="text"
                     value={row.formula || ''}
@@ -1049,11 +1064,12 @@ export const StoichiometryTable = ({
                     <td className="py-2.5 px-3">
                       <input
                         type="text"
-                        value={row.name || ''}
+                        onFocus={()=>suggest(row.id)} value={row.name || ''}
                         onChange={(e) => handleCellChange(row.id, 'name', e.target.value)}
                         placeholder="Tên chất..."
                         className="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-medium focus:outline-none min-h-[38px]"
                       />
+                      {suggestions(row)}
                       <input
                         type="text"
                         value={row.formula || ''}
@@ -1321,11 +1337,12 @@ export const StoichiometryTable = ({
                         </span>
                         <input
                           type="text"
-                          value={mRow.name || ''}
+                          onFocus={()=>suggest(mRow.id)} value={mRow.name || ''}
                           onChange={(e) => handleCellChange(mRow.id, 'name', e.target.value)}
                           placeholder="VD: Dung dịch HCl, NaOH..."
                           className="w-full bg-white border border-purple-200 focus:border-purple-500 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-purple-950 focus:outline-none min-h-[40px]"
                         />
+                        {suggestions(mRow)}
                       </div>
 
                       {/* Nồng độ + Chọn đơn vị C% / CM / N */}
@@ -1532,11 +1549,12 @@ export const StoichiometryTable = ({
                         </span>
                         <input
                           type="text"
-                          value={sRow.name || ''}
+                          onFocus={()=>suggest(sRow.id)} value={sRow.name || ''}
                           onChange={(e) => handleCellChange(sRow.id, 'name', e.target.value)}
                           placeholder="VD: Ethanol 96%, DCM khan..."
                           className="w-full bg-white border border-slate-300 focus:border-teal-600 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none min-h-[40px]"
                         />
+                        {suggestions(sRow)}
                       </div>
 
                       {/* Nồng độ / Độ tinh khiết (C% / CM / N) */}

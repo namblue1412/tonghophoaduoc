@@ -105,6 +105,7 @@ export const FRACTION_COLOR_PALETTE = [
 ];
 
 export const ColumnFractionManager = ({
+  onFractionTouched,
   experimentId,
   experimentCode = '',
   experimentTitle = '',
@@ -1679,7 +1680,9 @@ export const ColumnFractionManager = ({
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => toggleFractionState(f.number)}
+                    id={'tube-'+f.number}
+                    onFocus={()=>onFractionTouched?.(f.number)}
+                    onClick={() => {onFractionTouched?.(f.number); toggleFractionState(f.number);}}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();

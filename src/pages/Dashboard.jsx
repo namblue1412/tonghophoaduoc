@@ -1,3 +1,8 @@
+import { LiveReactionTimerText } from '../components/LiveClockBadge';
+import { SynthesisSchemePanel } from '../components/SynthesisSchemePanel';
+import { BatchActions, AdvancedFilters } from '../components/BatchActions';
+import { sortExperimentsStable } from '../domain/labWorkbench';
+import { emptyAdvancedFilterState, filterExperimentsAdvanced } from '../domain/synthesisScheme';
 import { formatDecimal } from '../domain/display.js';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
@@ -26,13 +31,13 @@ import {
 import { useExperiment } from '../context/ExperimentContext';
 import { useAuth } from '../context/AuthContext';
 import { useDevice } from '../context/DeviceContext';
-import { computeLiveReactionSeconds } from '../domain/labWorkbench.js';
+
 import { TodayWorkbenchPanel } from '../components/TodayWorkbenchPanel.jsx';
 import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
 import { SampleRegistryPanel } from '../components/SampleRegistryPanel.jsx';
 import { RunComparisonPanel } from '../components/RunComparisonPanel.jsx';
 
-export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
+export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) => {
   const {
     experiments,
     dataLoadState,
@@ -62,13 +67,25 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [groupBySeries, setGroupBySeries] = useState(false);
   const [seriesFilter, setSeriesFilter] = useState('all');
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
+  const [compareIds, setCompareIds] = useState(null);
+  const compare = ids => {
+    setCompareSeriesId('all');
+    setCompareIds(ids);
+    setDashboardTab('compare');
+  };
+  useEffect(() => { if (comparison) compare(comparison.ids); }, [comparison]);
+  const filterKey = 'lab.filters.' + currentUser?.uid;
+  const [advanced, setAdvanced] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(filterKey)) || emptyAdvancedFilterState(); }
+    catch { return emptyAdvancedFilterState(); }
+  });
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 5000);
-    return () => clearInterval(timer);
-  }, []);
-
+    try { sessionStorage.setItem(filterKey, JSON.stringify(advanced)); } catch {}
+  }, [advanced, filterKey]);
+  const [selected, select] = useState([]);
+  const toggle = id => select(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
+  useEffect(() => select([]), [statusFilter, searchTerm, seriesFilter, advanced]);
+  const archive = statusFilter === 'archived';
   const isTrashView = statusFilter === 'trash';
   const sourceList = isTrashView ? trashedExperiments : experiments;
 
@@ -83,7 +100,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
   }, [experiments]);
 
   // Filtered experiments
-  const filtered = sourceList.filter((exp) => {
+  const matching = sourceList.filter((exp) => {
     const q = searchTerm.toLowerCase();
     const matchesSearch =
       (exp.title || '').toLowerCase().includes(q) ||
@@ -95,11 +112,14 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
       (exp.creatorName || '').toLowerCase().includes(q);
 
     if (isTrashView) return matchesSearch;
-    const matchesStatus = statusFilter === 'all' || exp.status === statusFilter;
+    const matchesStatus = archive ? exp.archived : statusFilter === 'all' || exp.status === statusFilter;
     const matchesSeries = seriesFilter === 'all' || exp.seriesId === seriesFilter;
     return matchesSearch && matchesStatus && matchesSeries;
   });
 
+  const filtered = sortExperimentsStable(isTrashView ? matching :
+    filterExperimentsAdvanced(matching, {...advanced, includeArchived:archive}));
+  const selectedIds = filtered.map(e => e.id).filter(id => selected.includes(id));
   // Calculate quick stats
   const totalCount = dataLoadState === 'ready' ? experiments.length : '—';
   const runningCount = dataLoadState === 'ready' ? experiments.filter((e) => e.status === 'running').length : '—';
@@ -111,12 +131,6 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
     .filter((y) => typeof y === 'number' && y > 0);
   const avgYield =
     yields.length > 0 ? formatDecimal(yields.reduce((a, b) => a + b, 0) / yields.length) : '--';
-
-  const formatSecondsToHours = (seconds) => {
-    if (!seconds) return '0h';
-    const hrs = formatDecimal(seconds / 3600);
-    return `${hrs}h`;
-  };
 
   const formatTrashDate = (isoStr) => {
     if (!isoStr) return '';
@@ -285,7 +299,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
         role="tablist"
         aria-label="Không gian làm việc Sổ tay Hóa Dược"
         onKeyDown={(e) => {
-          const order = ['projects', 'samples', 'compare'];
+          const order = ['projects', 'samples', 'compare', 'scheme'];
           const idx = order.indexOf(dashboardTab);
           if (e.key === 'ArrowRight') {
             e.preventDefault();
@@ -315,6 +329,8 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             icon: QrCode
           },
           {
+            id: 'scheme', label: 'Sơ đồ & Đề tài', icon: FlaskConical
+          }, {
             id: 'compare',
             label: 'So sánh & Báo cáo loạt',
             badge: seriesOptions.length > 0 ? `${seriesOptions.length} loạt` : null,
@@ -362,9 +378,10 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
         </div>
       )}
 
+      {dashboardTab === 'scheme' && <SynthesisSchemePanel onOpenExperiment={onSelectExperiment} />}
       {dashboardTab === 'compare' && (
         <div role="tabpanel" id="panel-dashboard-compare" aria-labelledby="tab-dashboard-compare">
-          <RunComparisonPanel initialSeriesId={compareSeriesId} onOpenExperiment={onSelectExperiment} />
+          <RunComparisonPanel initialSelectedIds={compareIds} initialSeriesId={compareSeriesId} onOpenExperiment={onSelectExperiment} />
         </div>
       )}
 
@@ -377,7 +394,10 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
         >
       {/* TODAY IN THE LAB OPERATIONAL WORKBENCH (P0) */}
       {!isTrashView && (
-        <TodayWorkbenchPanel onOpenExperimentAction={onSelectExperiment} />
+        <>
+          <BatchActions list={filtered} selectedIds={selectedIds} select={select} compare={compare} archive={archive} />
+          {!archive && <TodayWorkbenchPanel selectedIds={selectedIds} onToggleSelectId={id => filtered.some(e => e.id === id) ? toggle(id) : alert('Hãy bỏ bộ lọc trước khi chọn mẻ này.')} onOpenExperimentAction={onSelectExperiment} />}
+        </>
       )}
 
       {/* Scope Filter, Fast Account List Freshness & Search Toolbar */}
@@ -504,6 +524,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             )}
           </div>
 
+          {!isTrashView && <AdvancedFilters value={advanced} change={setAdvanced} />}
           {/* Status Filter Buttons + Trash Tab */}
           <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-0.5 no-scrollbar">
             {[
@@ -511,7 +532,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
               { id: 'running', label: 'Đang khuấy' },
               { id: 'paused', label: 'Tạm dừng' },
               { id: 'workup', label: 'Xử lý thô' },
-              { id: 'completed', label: 'Hoàn thành' }
+              { id: 'completed', label: 'Hoàn thành' }, {id:'archived',label:'Đã lưu trữ'}
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -596,7 +617,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
             const scaleMmol =
               expMoleUnit === 'mmol' ? limitingMolesVal : limitingMolesVal * 1000;
             const yieldPct = exp.columnAndYield?.eppendorfYield?.yieldPercent;
-            const stirringTime = computeLiveReactionSeconds(exp.reactionTimer, nowMs);
+
             const tlcCount =
               typeof exp._cachedTlcCount === 'number'
                 ? exp._cachedTlcCount
@@ -615,6 +636,9 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                 }`}
               >
                 <div>
+                  {!isTrashView && <label onClick={e=>e.stopPropagation()} className="inline-flex min-h-[44px] gap-2 items-center text-sm text-teal-800">
+                    <input className="size-5" type="checkbox" checked={selectedIds.includes(exp.id)} onChange={()=>toggle(exp.id)}/>Chọn {exp.code}
+                  </label>}
                   {/* Top Bar: Code + Status + Sync Status */}
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                     <div className="flex items-center gap-1.5">
@@ -720,7 +744,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                   <div className="flex items-center gap-3 text-slate-500">
                     <span className="flex items-center gap-1 font-mono tabular-nums" title="Tổng thời gian khuấy">
                       <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      {formatSecondsToHours(stirringTime)}
+                      <LiveReactionTimerText reactionTimer={exp.reactionTimer} mode="hours" />
                     </span>
                     <span className="flex items-center gap-1 font-mono tabular-nums" title="Số bản sắc ký">
                       <Layers className="w-3.5 h-3.5 text-slate-400" />
@@ -858,6 +882,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal }) => {
                           <button
                             type="button"
                             onClick={() => {
+                              setCompareIds(null);
                               setCompareSeriesId(grp.key === '__ungrouped__' ? 'all' : grp.key);
                               setDashboardTab('compare');
                             }}
