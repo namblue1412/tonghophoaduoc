@@ -1,7 +1,8 @@
 import { asArray, timerTotal } from './experiment.js';
-import { decimal } from './chemistry.js';
+import { decimal, validateHplcAreaValue } from './chemistry.js';
 import { formatDecimal } from './display.js';
 import { sortReactionTlcNewestFirst } from './tlcSort.js';
+import { resolveComparableRfFromPlateForExperiment } from './sharedTlc.js';
 
 /**
  * Normalizes an eluent string so chemically identical solvent notations match
@@ -55,20 +56,15 @@ function extractMeasuredIsolatedProduct(exp) {
 }
 
 function extractMeasuredHplcAreaPercent(exp) {
-  const raw = String(exp?.columnAndYield?.eppendorfYield?.purityHplc ?? '').trim();
-  if (raw !== '') {
-    const parsed = decimal(raw, NaN);
-    // Legacy blank records initialized purityHplc to '0' before any product/HPLC existed.
-    // Treat '0' with zero product mass and no HPLC analytics record as unmeasured.
-    const hasHplcRecord = asArray(exp?.analytics?.records).some(
-      (r) => String(r.kind || '').toUpperCase() === 'HPLC'
-    );
-    const hasProduct = Number(exp?.columnAndYield?.eppendorfYield?.productMass) > 0;
-    if (Number.isFinite(parsed) && (parsed > 0 || (raw === '0' && hasProduct && hasHplcRecord))) {
-      return parsed;
-    }
-  }
-  return null;
+  const yieldData = exp?.columnAndYield?.eppendorfYield || {};
+  const hasHplcAnalytics = asArray(exp?.analytics?.records).some(
+    (r) => String(r?.kind || '').toUpperCase() === 'HPLC'
+  );
+  const check = validateHplcAreaValue(yieldData.purityHplc, {
+    isConfirmed: Boolean(yieldData.hplcConfirmed),
+    hasHplcAnalytics
+  });
+  return check;
 }
 
 function extractMeasuredAssay(exp) {
@@ -99,6 +95,7 @@ function extractMeasuredAssay(exp) {
 export function extractComparableRfByEluent(exp) {
   const byEluent = new Map();
   const missingEluentSpots = [];
+  const ambiguousPlates = [];
 
   const registerSpot = (rawRf, rawEluent, sourceLabel) => {
     const rfStr = String(rawRf ?? '').trim();
@@ -129,11 +126,30 @@ export function extractComparableRfByEluent(exp) {
     }
   }
 
-  // 2. Reaction TLC timeline plates (use sortReactionTlcNewestFirst so newest plate wins regardless of array storage order)
+  // 2. Reaction TLC timeline plates (newest plate wins; for Shared TLC, picks ONLY this experiment's lane & selected spot!)
   const [latestPlate] = sortReactionTlcNewestFirst(exp?.tlcTimeline);
   if (latestPlate) {
-    for (const spot of asArray(latestPlate.spots)) {
-      registerSpot(spot.rf, latestPlate.eluent, `${spot.label || 'Vết'} (${latestPlate.minute ?? 0}p)`);
+    if (latestPlate.isSharedPlate && Array.isArray(latestPlate.lanes)) {
+      const resolved = resolveComparableRfFromPlateForExperiment(latestPlate, exp?.id);
+      if (resolved.ambiguous) {
+        ambiguousPlates.push({
+          plateId: latestPlate.sharedTlcId || latestPlate.id,
+          eluent: latestPlate.eluent || '',
+          candidateCount: resolved.candidateCount
+        });
+      } else {
+        for (const spot of resolved.spots) {
+          registerSpot(
+            spot.rf,
+            latestPlate.eluent,
+            `${spot.laneLabel ? `[${spot.laneLabel}] ` : ''}${spot.label || 'Vết'}`
+          );
+        }
+      }
+    } else {
+      for (const spot of asArray(latestPlate.spots)) {
+        registerSpot(spot.rf, latestPlate.eluent, `${spot.label || 'Vết'} (${latestPlate.minute ?? 0}p)`);
+      }
     }
   }
 
@@ -144,7 +160,7 @@ export function extractComparableRfByEluent(exp) {
     }
   }
 
-  return { byEluent, missingEluentSpots };
+  return { byEluent, missingEluentSpots, ambiguousPlates };
 }
 
 /**
@@ -192,9 +208,19 @@ export function buildRunComparisonMatrix(experiments = []) {
     const hoursStirred = totalSecs > 0 ? totalSecs / 3600 : null;
 
     const crudeMass = extractMeasuredCrudeMass(exp);
+    const theoYield = Number(exp.columnAndYield?.eppendorfYield?.theoreticalYield) || 0;
+    const crudeYieldPercent =
+      crudeMass != null && theoYield > 0 ? (crudeMass / theoYield) * 100 : null;
     const { productMass, isolatedYieldPercent } = extractMeasuredIsolatedProduct(exp);
-    const hplcAreaPercent = extractMeasuredHplcAreaPercent(exp);
+    const hplcCheck = extractMeasuredHplcAreaPercent(exp);
+    const hplcAreaPercent = hplcCheck.state === 'valid' ? hplcCheck.value : null;
+    const hplcAreaError = hplcCheck.state === 'invalid' ? `${hplcCheck.raw} (Lỗi: ngoài 0–100%)` : null;
     const { assayMassPercent, assayYieldPercent } = extractMeasuredAssay(exp);
+
+    const [newestTlc] = sortReactionTlcNewestFirst(exp.tlcTimeline);
+    const latestTlcImages = newestTlc?.images || null;
+    const isOptimal = Boolean(exp.optimalCondition?.isOptimal);
+    const optimalReason = exp.optimalCondition?.reason || '';
 
     const meltingPoint = String(exp.columnAndYield?.eppendorfYield?.meltingPoint || '').trim() || null;
     const analyticsSummary = asArray(exp.analytics?.records)
@@ -219,10 +245,16 @@ export function buildRunComparisonMatrix(experiments = []) {
         : null;
     }
 
-    const uncomparableRfWarning =
+    const uncomparableRfWarning = [
       rfData?.missingEluentSpots?.length > 0
         ? `Chưa ghi hệ dung môi (${rfData.missingEluentSpots.length} vết) — không so sánh Rf`
-        : null;
+        : '',
+      rfData?.ambiguousPlates?.length > 0
+        ? `TLC chung có nhiều vết trên lane — chọn vết mục tiêu để so sánh Rf`
+        : ''
+    ]
+      .filter(Boolean)
+      .join('; ') || null;
 
     return {
       id: exp.id,
@@ -241,9 +273,11 @@ export function buildRunComparisonMatrix(experiments = []) {
       hoursStirred,
       massUnit,
       crudeMass,
+      crudeYieldPercent,
       productMass,
       isolatedYieldPercent,
       hplcAreaPercent,
+      hplcAreaError,
       assayMassPercent,
       assayYieldPercent,
       meltingPoint,
@@ -252,7 +286,12 @@ export function buildRunComparisonMatrix(experiments = []) {
       uncomparableRfWarning,
       analyticsSummary,
       sampleCodes: asArray(exp.samples).map((s) => s.sampleCode).filter(Boolean).join(', ') || null,
-      notesSummary
+      notesSummary,
+      latestTlcImages,
+      latestTlcEluent: newestTlc?.eluent || '',
+      isOptimal,
+      optimalReason,
+      experiment: exp
     };
   });
 
@@ -290,6 +329,12 @@ export function buildRunComparisonMatrix(experiments = []) {
       getValue: (c) => (c.crudeMass != null ? `${formatDecimal(c.crudeMass)} ${c.massUnit}` : null)
     },
     {
+      key: 'crudeYieldPercent',
+      label: 'Hiệu suất cắn thô (%)',
+      numeric: true,
+      getValue: (c) => (c.crudeYieldPercent != null ? formatDecimal(c.crudeYieldPercent) : null)
+    },
+    {
       key: 'productMass',
       label: 'Khối lượng sản phẩm SPC',
       numeric: true,
@@ -307,7 +352,12 @@ export function buildRunComparisonMatrix(experiments = []) {
       label: 'Độ tinh khiết HPLC (area%)',
       numeric: true,
       highlight: 'hplc',
-      getValue: (c) => (c.hplcAreaPercent != null ? formatDecimal(c.hplcAreaPercent) : null)
+      getValue: (c) =>
+        c.hplcAreaError
+          ? c.hplcAreaError
+          : c.hplcAreaPercent != null
+          ? formatDecimal(c.hplcAreaPercent)
+          : null
     },
     {
       key: 'assayMassPercent',
@@ -336,10 +386,69 @@ export function buildRunComparisonMatrix(experiments = []) {
       : []),
     { key: 'sampleCodes', label: 'Mã mẫu lưu trữ / QR', getValue: (c) => c.sampleCodes },
     { key: 'analyticsSummary', label: 'Kết quả phân tích (HPLC/NMR/MS)', getValue: (c) => c.analyticsSummary },
+    ...(columns.some((c) => c.isOptimal)
+      ? [
+          {
+            key: 'optimalCondition',
+            label: 'Đánh giá điều kiện tối ưu',
+            getValue: (c) =>
+              c.isOptimal ? `★ Đã chọn tối ưu${c.optimalReason ? `: ${c.optimalReason}` : ''}` : null
+          }
+        ]
+      : []),
     { key: 'notesSummary', label: 'Ghi chú & Quan sát', getValue: (c) => c.notesSummary }
   ];
 
-  return { columns, rows, eluentSystems: [...eluentCatalog.values()] };
+  // Annotate each row with `isDifferent` across selected columns (for Hide Identical / Highlight Diffs)
+  const annotatedRows = rows.map((row) => {
+    const vals = columns.map((col) => {
+      const v = row.getValue(col);
+      return v == null ? '' : String(v).trim();
+    });
+    const distinct = new Set(vals);
+    const hasAnyNonEmpty = vals.some((v) => v !== '');
+    return {
+      ...row,
+      isDifferent: columns.length > 1 && hasAnyNonEmpty && distinct.size > 1
+    };
+  });
+
+  // Identify highest Isolated Yield (%) and highest HPLC Area (%) strictly among valid comparable measurements
+  const measuredYieldCols = columns.filter((c) => c.isolatedYieldPercent != null && Number.isFinite(c.isolatedYieldPercent));
+  const maxIsolatedYield =
+    measuredYieldCols.length >= 2
+      ? Math.max(...measuredYieldCols.map((c) => c.isolatedYieldPercent))
+      : null;
+  const bestYieldColumnIds =
+    maxIsolatedYield != null
+      ? measuredYieldCols
+          .filter((c) => Math.abs(c.isolatedYieldPercent - maxIsolatedYield) < 1e-9)
+          .map((c) => c.id)
+      : [];
+
+  const measuredHplcCols = columns.filter((c) => c.hplcAreaPercent != null && Number.isFinite(c.hplcAreaPercent));
+  const maxHplcArea =
+    measuredHplcCols.length >= 2
+      ? Math.max(...measuredHplcCols.map((c) => c.hplcAreaPercent))
+      : null;
+  const bestHplcColumnIds =
+    maxHplcArea != null
+      ? measuredHplcCols
+          .filter((c) => Math.abs(c.hplcAreaPercent - maxHplcArea) < 1e-9)
+          .map((c) => c.id)
+      : [];
+
+  return {
+    columns,
+    rows: annotatedRows,
+    eluentSystems: [...eluentCatalog.values()],
+    highlights: {
+      maxIsolatedYield,
+      bestYieldColumnIds,
+      maxHplcArea,
+      bestHplcColumnIds
+    }
+  };
 }
 
 function escapeCsvCell(value) {

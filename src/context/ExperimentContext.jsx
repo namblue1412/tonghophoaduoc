@@ -19,7 +19,21 @@ import { asArray, changedFields, deriveExperiment, mergePatch } from '../domain/
 import { prepareDemoImport } from '../domain/demoImport.js';
 import { localDate } from '../domain/chemistry.js';
 import { emptyReagentInputs } from '../domain/display.js';
-import { createCheckpoint, syncCheckpointsWithTimer } from '../domain/labWorkbench.js';
+import {
+  buildBulkTimerPatchForExperiment,
+  canArchiveExperiment,
+  createCheckpoint,
+  emptyTodayPlanState,
+  formatLocalDateKey,
+  offsetLocalDateKey,
+  previewBulkTimerOperation,
+  readTodayPlanState,
+  removeIdsFromDateInPlan,
+  reorderManualExperimentIds,
+  scheduleIdsForDateInPlan,
+  syncCheckpointsWithTimer,
+  writeTodayPlanState
+} from '../domain/labWorkbench.js';
 import {
   buildExperimentsFromTemplate,
   createVersionedProtocolTemplate,
@@ -36,6 +50,25 @@ import {
   normalizeSampleCode,
   prepareHplcAnalyticsSync
 } from '../domain/sampleLineage.js';
+import {
+  buildUndoGroupingPatches,
+  readGroupingUndoHistory,
+  writeGroupingUndoHistory
+} from '../domain/projectGrouping.js';
+import {
+  buildScaledExperimentDraft,
+  computeSampleConsumptionLedger,
+  createChemicalLibraryEntry,
+  previewMergeChemicalEntries,
+  readChemicalLibrary,
+  registerSynthesizedProductToLibrary,
+  writeChemicalLibrary
+} from '../domain/chemicalLibrary.js';
+import {
+  buildSharedTlcPlate,
+  buildUnlinkExperimentFromSharedTlcPatches,
+  projectSharedPlateForExperiment
+} from '../domain/sharedTlc.js';
 
 const ExperimentContext = createContext();
 
@@ -44,14 +77,24 @@ export const ExperimentProvider = ({ children }) => {
   const [allExperiments, setAllExperiments] = useState([]);
   const allExperimentsRef = useRef([]);
   const pendingSaveIdsRef = useRef(new Map());
+  const failedSaveIdsRef = useRef(new Set());
   const [savingIdsVersion, setSavingIdsVersion] = useState(0);
   const [syncError, setSyncError] = useState('');
   const [summaryCachedAt, setSummaryCachedAt] = useState(null);
   const [cloudReconciled, setCloudReconciled] = useState(false);
   const [cloudReconciledAt, setCloudReconciledAt] = useState(null);
   const [protocolTemplates, setProtocolTemplates] = useState([]);
+  const [todayPlanState, setTodayPlanState] = useState(emptyTodayPlanState);
+  const [todayDateKey, setTodayDateKey] = useState(() => formatLocalDateKey());
+  const [chemicalLibrary, setChemicalLibrary] = useState([]);
+  const [groupingUndoHistory, setGroupingUndoHistory] = useState([]);
   const [conflictTargetId, setConflictTargetId] = useState(null);
   const [templateModalSource, setTemplateModalSource] = useState(null);
+  const [matrixModalConfig, setMatrixModalConfig] = useState(null);
+  const [sharedTlcModalConfig, setSharedTlcModalConfig] = useState(null);
+  const [organizerModalConfig, setOrganizerModalConfig] = useState(null);
+  const [chemLibraryModalOpen, setChemLibraryModalOpen] = useState(false);
+  const [scaleModalSourceId, setScaleModalSourceId] = useState(null);
 
   const beginSave = (id) => {
     pendingSaveIdsRef.current.set(id, (pendingSaveIdsRef.current.get(id) || 0) + 1);
@@ -93,18 +136,32 @@ export const ExperimentProvider = ({ children }) => {
     setCloudReconciled(false);
     setCloudReconciledAt(null);
     setConflictTargetId(null);
+    setTemplateModalSource(null);
+    setMatrixModalConfig(null);
+    setSharedTlcModalConfig(null);
+    setOrganizerModalConfig(null);
+    setChemLibraryModalOpen(false);
+    setScaleModalSourceId(null);
     setDataLoadState('loading');
     setDataLoadError('');
     pendingSaveIdsRef.current.clear();
+    failedSaveIdsRef.current.clear();
     setSavingIdsVersion((v) => v + 1);
     setIsSyncing(false);
 
     if (!currentUser?.uid) {
       setProtocolTemplates([]);
+      setTodayPlanState(emptyTodayPlanState());
+      setChemicalLibrary([]);
+      setGroupingUndoHistory([]);
       return;
     }
 
     setProtocolTemplates(readProtocolTemplates(currentUser.uid));
+    setTodayPlanState(readTodayPlanState(currentUser.uid));
+    setChemicalLibrary(readChemicalLibrary(currentUser.uid));
+    setGroupingUndoHistory(readGroupingUndoHistory(currentUser.uid));
+    setTodayDateKey(formatLocalDateKey());
 
     // Fast path (< 10ms): hydrate lightweight account summary cache immediately before cloud responds
     const cachedSummary = readAccountSummaryCache(currentUser.uid);
@@ -340,11 +397,39 @@ export const ExperimentProvider = ({ children }) => {
 
     try {
       const result = requireSuccess(await saveExperimentData(merged, { base: target, patch, user: currentUser }));
+      failedSaveIdsRef.current.delete(id);
       if (currentUser?.uid && !nextList.some((item) => item?._summaryOnly)) {
         writeAccountSummaryCache(currentUser.uid, allExperimentsRef.current);
       }
+
+      // P1 #19: If stoichiometry updated actualMass on rows linked to an upstream synthesized sample, update remainingAmount ledger idempotently!
+      if (updatedFields.stoichiometry && Array.isArray(merged.stoichiometry)) {
+        const linkedRows = merged.stoichiometry.filter((r) => r?.sourceSampleRef?.experimentId && r?.sourceSampleRef?.sampleId);
+        for (const row of linkedRows) {
+          const upstreamExp = allExperimentsRef.current.find((e) => e.id === row.sourceSampleRef.experimentId);
+          const upstreamSample = upstreamExp && asArray(upstreamExp.samples).find((s) => s.id === row.sourceSampleRef.sampleId);
+          if (upstreamExp && upstreamSample && upstreamExp.id !== id && !upstreamExp.inTrash) {
+            const ledgerRes = computeSampleConsumptionLedger(upstreamSample, {
+              consumerExperimentId: id,
+              consumerExperimentCode: merged.code || '',
+              consumerRowId: row.id,
+              actualMass: row.actualMass,
+              actualMassUnit: merged.units?.mass || 'g'
+            });
+            if (ledgerRes.updatedSample.remainingAmount !== upstreamSample.remainingAmount ||
+                ledgerRes.updatedSample.totalConsumedAmount !== upstreamSample.totalConsumedAmount) {
+              const nextUpstreamSamples = asArray(upstreamExp.samples).map((s) =>
+                s.id === upstreamSample.id ? ledgerRes.updatedSample : s
+              );
+              void updateExperiment(upstreamExp.id, { samples: nextUpstreamSamples });
+            }
+          }
+        }
+      }
+
       return result;
     } catch (err) {
+      failedSaveIdsRef.current.add(id);
       // If the save failed outright without persisting a local draft/conflict snapshot, roll back optimistic memory state
       const afterItem = (allExperimentsRef.current || []).find((e) => e.id === id);
       if (afterItem && !afterItem.demoPending && !afterItem.demoConflict && afterItem === merged) {
@@ -390,7 +475,7 @@ export const ExperimentProvider = ({ children }) => {
       targetMolecule: {
         name: customMeta.targetName || 'Sản phẩm mục tiêu',
         molecularFormula: '',
-        molecularWeight: '0',
+        molecularWeight: '',
         smiles: '',
         appearance: ''
       },
@@ -513,11 +598,11 @@ export const ExperimentProvider = ({ children }) => {
         rotavaporPressure: '',
         residueAppearance: '',
         crudeTubes: [
-          { id: 'crude-tube-1', label: 'Ống 1', tareMass: '0', grossMass: '0', crudeMass: 0 }
+          { id: 'crude-tube-1', label: 'Ống 1', tareMass: '', grossMass: '', crudeMass: 0 }
         ],
-        crudeTareMass: '0',
-        crudeGrossMass: '0',
-        crudeMass: '0',
+        crudeTareMass: '',
+        crudeGrossMass: '',
+        crudeMass: 0,
         workupNotes: ''
       },
       columnAndYield: {
@@ -543,15 +628,16 @@ export const ExperimentProvider = ({ children }) => {
         fractionTlcPlates: [],
         eppendorfYield: {
           tubes: [
-            { id: 'tube-1', label: 'Ống 1', tareMass: '0', grossMass: '0', productMass: 0 }
+            { id: 'tube-1', label: 'Ống 1', tareMass: '', grossMass: '', productMass: 0 }
           ],
-          tubeTareMass: '0',
-          tubeGrossMass: '0',
+          tubeTareMass: '',
+          tubeGrossMass: '',
           productMass: 0,
-          targetMW: '0',
+          targetMW: '',
           theoreticalYield: 0,
           yieldPercent: 0,
           purityHplc: '',
+          hplcConfirmed: false,
           meltingPoint: '',
           productAppearance: '',
           fractionTlcImages: []
@@ -857,6 +943,575 @@ export const ExperimentProvider = ({ children }) => {
     [savingIdsVersion]
   );
 
+  const failedSaveIdsSet = useMemo(
+    () => new Set(failedSaveIdsRef.current.values()),
+    [savingIdsVersion]
+  );
+
+  // ============================================================================
+  // MEDCHEM ELN 3.0: LOCAL-DATE TODAY PLAN, SORT ORDER, ARCHIVE & BULK ACTIONS
+  // ============================================================================
+  useEffect(() => {
+    const refreshLocalDay = () => {
+      const currentKey = formatLocalDateKey();
+      setTodayDateKey((prev) => (prev === currentKey ? prev : currentKey));
+    };
+    const timer = setInterval(refreshLocalDay, 30000);
+    const onVis = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') refreshLocalDay();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', refreshLocalDay);
+      document.addEventListener('visibilitychange', onVis);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', refreshLocalDay);
+        document.removeEventListener('visibilitychange', onVis);
+      }
+    };
+  }, []);
+
+  const persistTodayPlan = useCallback(
+    (updater) => {
+      if (!currentUser?.uid) return;
+      setTodayPlanState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        return writeTodayPlanState(currentUser.uid, next);
+      });
+    },
+    [currentUser?.uid]
+  );
+
+  const addExperimentsToToday = useCallback(
+    (ids = []) => {
+      const list = asArray(ids).filter(Boolean);
+      if (!list.length) return;
+      const dateKey = formatLocalDateKey();
+      persistTodayPlan((prev) => scheduleIdsForDateInPlan(prev, list, dateKey));
+    },
+    [persistTodayPlan]
+  );
+
+  const removeExperimentsFromToday = useCallback(
+    (ids = []) => {
+      const list = asArray(ids).filter(Boolean);
+      if (!list.length) return;
+      const dateKey = formatLocalDateKey();
+      // Removing from Today NEVER stops timer, NEVER unpins, NEVER deletes!
+      persistTodayPlan((prev) => removeIdsFromDateInPlan(prev, list, dateKey));
+    },
+    [persistTodayPlan]
+  );
+
+  const scheduleExperimentsForDate = useCallback(
+    async (ids = [], targetDateKey, { removeFromToday = true } = {}) => {
+      const list = [...new Set(asArray(ids).filter(Boolean))];
+      if (!list.length || !targetDateKey) return;
+      const currentKey = formatLocalDateKey();
+      persistTodayPlan((prev) =>
+        scheduleIdsForDateInPlan(prev, list, targetDateKey, {
+          removeFromDateKey: removeFromToday ? currentKey : null
+        })
+      );
+      for (const id of list) {
+        const exp = allExperimentsRef.current.find((e) => e.id === id);
+        if (exp && !exp.inTrash && exp.creatorId === currentUser?.uid) {
+          await updateExperiment(id, { plannedDate: targetDateKey });
+        }
+      }
+    },
+    [persistTodayPlan, currentUser?.uid]
+  );
+
+  const moveExperimentsToTomorrow = useCallback(
+    async (ids = []) => {
+      const tomorrowKey = offsetLocalDateKey(formatLocalDateKey(), 1);
+      await scheduleExperimentsForDate(ids, tomorrowKey, { removeFromToday: true });
+    },
+    [scheduleExperimentsForDate]
+  );
+
+  const setWorkbenchSortMode = useCallback(
+    (sortMode, scope = 'today') => {
+      persistTodayPlan((prev) => ({
+        ...prev,
+        ...(scope === 'pinned' ? { pinnedSortMode: sortMode } : { sortMode })
+      }));
+    },
+    [persistTodayPlan]
+  );
+
+  const reorderManualWorkbenchItem = useCallback(
+    (visibleIds, targetId, action, scope = 'today') => {
+      persistTodayPlan((prev) => {
+        const field = scope === 'pinned' ? 'manualPinnedOrder' : 'manualTodayOrder';
+        const sortField = scope === 'pinned' ? 'pinnedSortMode' : 'sortMode';
+        const nextOrder = reorderManualExperimentIds(visibleIds, prev[field], targetId, action);
+        return {
+          ...prev,
+          [sortField]: 'manual',
+          [field]: nextOrder
+        };
+      });
+    },
+    [persistTodayPlan]
+  );
+
+  const archiveExperiments = async (ids = []) => {
+    const list = [...new Set(asArray(ids).filter(Boolean))];
+    const blocked = [];
+    const saved = [];
+    const pending = [];
+    const failed = [];
+    const nowIso = new Date().toISOString();
+
+    for (const id of list) {
+      const target = allExperimentsRef.current.find((e) => e.id === id);
+      if (!target) continue;
+      const check = canArchiveExperiment(target);
+      if (!check.allowed) {
+        blocked.push({ id, code: target.code, reason: check.reason });
+        continue;
+      }
+      const res = await updateExperiment(id, { archived: true, archivedAt: nowIso });
+      if (res?.success) {
+        if (res.pending) pending.push(id);
+        else saved.push(id);
+      } else {
+        failed.push({ id, code: target.code, reason: res?.error?.message || 'Lưu thất bại' });
+      }
+    }
+    if (saved.length > 0 || pending.length > 0) {
+      removeExperimentsFromToday([...saved, ...pending]);
+    }
+    return { saved, pending, blocked, failed };
+  };
+
+  const unarchiveExperiments = async (ids = []) => {
+    const list = [...new Set(asArray(ids).filter(Boolean))];
+    const saved = [];
+    for (const id of list) {
+      const res = await updateExperiment(id, { archived: false, archivedAt: null });
+      if (res?.success) saved.push(id);
+    }
+    return { saved };
+  };
+
+  // ============================================================================
+  // P0 #5: BATCH PROJECT / SERIES GROUPING WITH PREVIEW & SAFE UNDO
+  // ============================================================================
+  const commitGroupingOperation = async (preview) => {
+    if (!preview || !preview.canCommit) {
+      throw new Error('Dữ liệu gom nhóm chưa hợp lệ hoặc có mục không đủ quyền.');
+    }
+    const report = { operationId: preview.operationId, saved: [], pending: [], failed: [], conflicts: [] };
+    const undoEntries = [];
+
+    for (const row of preview.rows) {
+      if (!row.authorized || !row.changed) continue;
+      const current = allExperimentsRef.current.find((e) => e.id === row.id);
+      if (current?.lastGroupingOpId === preview.operationId) {
+        report.saved.push(row.code);
+        continue;
+      }
+      const res = await updateExperiment(row.id, row.patch);
+      if (res?.success) {
+        undoEntries.push(row.undoRecord);
+        if (res.pending) report.pending.push(row.code);
+        else report.saved.push(row.code);
+      } else {
+        const after = allExperimentsRef.current.find((e) => e.id === row.id);
+        if (after?.demoConflict) {
+          undoEntries.push(row.undoRecord);
+          report.conflicts.push({ id: row.id, code: row.code, message: after.demoConflict });
+        } else {
+          report.failed.push({ id: row.id, code: row.code, message: res?.error?.message || 'Lưu thất bại' });
+        }
+      }
+    }
+
+    if (undoEntries.length > 0 && currentUser?.uid) {
+      const undoOp = {
+        operationId: preview.operationId,
+        mode: preview.mode,
+        createdAt: new Date().toISOString(),
+        summary: `${undoEntries.length} phản ứng (${undoEntries.map((u) => u.code).slice(0, 4).join(', ')}${
+          undoEntries.length > 4 ? '…' : ''
+        })`,
+        entries: undoEntries
+      };
+      setGroupingUndoHistory((prev) => writeGroupingUndoHistory(currentUser.uid, [undoOp, ...prev]));
+    }
+
+    return report;
+  };
+
+  const undoGroupingOperation = async (operationId = null) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập để hoàn tác.');
+    const targetOp = operationId
+      ? groupingUndoHistory.find((op) => op.operationId === operationId)
+      : groupingUndoHistory[0];
+    if (!targetOp) throw new Error('Không còn thao tác gom nhóm nào để hoàn tác.');
+
+    const { patches, skippedConflicts } = buildUndoGroupingPatches({
+      experiments: allExperimentsRef.current,
+      undoOperation: targetOp,
+      currentUid: currentUser.uid
+    });
+
+    const restored = [];
+    const failed = [];
+    for (const item of patches) {
+      const res = await updateExperiment(item.experimentId, item.patch);
+      if (res?.success) restored.push(item.code);
+      else failed.push({ code: item.code, reason: res?.error?.message || 'Không lưu được hoàn tác' });
+    }
+
+    if (restored.length > 0 && failed.length === 0) {
+      setGroupingUndoHistory((prev) =>
+        writeGroupingUndoHistory(
+          currentUser.uid,
+          prev.filter((op) => op.operationId !== targetOp.operationId)
+        )
+      );
+    }
+
+    return { restored, skippedConflicts, failed };
+  };
+
+  // ============================================================================
+  // P0 #6, #7 & P1 #14, #19: PERSONAL CHEMICAL LIBRARY, MATRIX BATCH SAVE & SCALE
+  // ============================================================================
+  const saveChemicalToLibrary = (entryInput) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập để lưu thư viện hóa chất.');
+    const built = createChemicalLibraryEntry(entryInput);
+    setChemicalLibrary((prev) => {
+      const exists = prev.some((c) => c.id === built.id);
+      const next = exists ? prev.map((c) => (c.id === built.id ? built : c)) : [built, ...prev];
+      return writeChemicalLibrary(currentUser.uid, next);
+    });
+    return built;
+  };
+
+  const deleteChemicalFromLibrary = (chemId) => {
+    if (!currentUser?.uid) return;
+    setChemicalLibrary((prev) => writeChemicalLibrary(currentUser.uid, prev.filter((c) => c.id !== chemId)));
+  };
+
+  const mergeChemicalsInLibrary = (primaryId, secondaryId) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập.');
+    const primary = chemicalLibrary.find((c) => c.id === primaryId);
+    const secondary = chemicalLibrary.find((c) => c.id === secondaryId);
+    const preview = previewMergeChemicalEntries(primary, secondary);
+    setChemicalLibrary((prev) =>
+      writeChemicalLibrary(
+        currentUser.uid,
+        prev
+          .filter((c) => c.id !== secondaryId)
+          .map((c) => (c.id === primaryId ? preview.merged : c))
+      )
+    );
+    return preview.merged;
+  };
+
+  const addSynthesizedProductToLibrary = ({ experimentId, sampleId = null, customName = '', aliases = [] } = {}) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập.');
+    const exp = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!exp) throw new Error('Không tìm thấy phản ứng nguồn.');
+    const smp = sampleId ? asArray(exp.samples).find((s) => s.id === sampleId) : null;
+    const entry = registerSynthesizedProductToLibrary({
+      experiment: exp,
+      sample: smp,
+      customName,
+      aliases
+    });
+    setChemicalLibrary((prev) => writeChemicalLibrary(currentUser.uid, [entry, ...prev]));
+    return entry;
+  };
+
+  /**
+   * Saves a batch of new experiments created by ReactionMatrixModal.
+   * Accepts `alreadySavedIds` so retrying after a partial network/save failure ONLY attempts unsaved runs!
+   */
+  const createRunsFromMatrix = async (
+    experimentsToCreate = [],
+    { alreadySavedIds = new Set(), addToToday = false } = {}
+  ) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập để tạo loạt phản ứng.');
+    const pendingToSave = asArray(experimentsToCreate).filter((e) => e && !alreadySavedIds.has(e.id));
+    const newlySaved = [];
+    const pendingSyncIds = [];
+    const failedRuns = [];
+
+    for (const run of pendingToSave) {
+      const tagged = deriveExperiment({
+        ...run,
+        creatorId: currentUser.uid,
+        creatorEmail: currentUser.email,
+        creatorName: currentUser.displayName || currentUser.email || 'Nghiên cứu viên'
+      });
+      beginSave(tagged.id);
+      const optimistic = [tagged, ...allExperimentsRef.current.filter((e) => e.id !== tagged.id)];
+      allExperimentsRef.current = optimistic;
+      setAllExperiments(optimistic);
+      try {
+        const res = requireSuccess(await saveExperimentData(tagged, { user: currentUser }));
+        newlySaved.push(res.data || tagged);
+        if (res.pending) pendingSyncIds.push(tagged.id);
+      } catch (err) {
+        const after = allExperimentsRef.current.find((e) => e.id === tagged.id);
+        if (after && !after.demoPending && !after.demoConflict) {
+          const rolled = allExperimentsRef.current.filter((e) => e.id !== tagged.id);
+          allExperimentsRef.current = rolled;
+          setAllExperiments(rolled);
+        }
+        failedRuns.push({ experiment: tagged, error: err?.message || 'Không lưu được mẻ này.' });
+      } finally {
+        endSave(tagged.id);
+      }
+    }
+
+    if (currentUser?.uid && newlySaved.length > 0 && !allExperimentsRef.current.some((i) => i?._summaryOnly)) {
+      writeAccountSummaryCache(currentUser.uid, allExperimentsRef.current);
+    }
+
+    if (addToToday && newlySaved.length > 0) {
+      addExperimentsToToday(newlySaved.map((r) => r.id));
+    }
+
+    return {
+      savedRuns: newlySaved,
+      pendingIds: pendingSyncIds,
+      failedRuns
+    };
+  };
+
+  const createScaledExperiment = async (sourceId, scaleOptions = {}) => {
+    let source = allExperimentsRef.current.find((e) => e.id === sourceId);
+    if (!source) throw new Error('Không tìm thấy phản ứng nguồn để đổi quy mô.');
+    if (source._summaryOnly) {
+      source = (await hydrateFullExperiment(sourceId)) || source;
+    }
+    const built = buildScaledExperimentDraft(source, {
+      ...scaleOptions,
+      user: currentUser
+    });
+    const res = await createRunsFromMatrix([built.experiment], {
+      addToToday: Boolean(scaleOptions.addToToday)
+    });
+    if (res.failedRuns.length > 0) {
+      throw new Error(res.failedRuns[0].error);
+    }
+    return { ...built, savedExperiment: res.savedRuns[0] };
+  };
+
+  // ============================================================================
+  // P0 #8: SHARED MULTI-REACTION TLC PLATE OPERATIONS
+  // ============================================================================
+  const saveSharedTlcPlate = async (plateInput = {}) => {
+    if (!currentUser?.uid) throw new Error('Cần đăng nhập để lưu bản TLC chung.');
+    const sharedPlate = buildSharedTlcPlate({
+      ...plateInput,
+      creatorId: currentUser.uid
+    });
+
+    const report = { sharedPlate, saved: [], pending: [], failed: [] };
+
+    for (const expId of sharedPlate.participantExperimentIds) {
+      let target = allExperimentsRef.current.find((e) => e.id === expId);
+      if (!target || target.inTrash || target.creatorId !== currentUser.uid) {
+        report.failed.push({ id: expId, reason: 'Không tìm thấy hoặc không có quyền ghi trên phản ứng này.' });
+        continue;
+      }
+      if (target._summaryOnly) {
+        target = (await hydrateFullExperiment(expId)) || target;
+      }
+      const projected = projectSharedPlateForExperiment(sharedPlate, target);
+      const existingTimeline = asArray(target.tlcTimeline);
+      const existsIdx = existingTimeline.findIndex(
+        (p) => p.sharedTlcId === sharedPlate.sharedTlcId || p.id === sharedPlate.sharedTlcId
+      );
+      const nextTimeline =
+        existsIdx >= 0
+          ? existingTimeline.map((p, idx) => (idx === existsIdx ? projected : p))
+          : [projected, ...existingTimeline];
+
+      const res = await updateExperiment(expId, { tlcTimeline: nextTimeline });
+      if (res?.success) {
+        if (res.pending) report.pending.push(target.code);
+        else report.saved.push(target.code);
+      } else {
+        report.failed.push({ id: expId, code: target.code, reason: res?.error?.message || 'Lưu thất bại' });
+      }
+    }
+
+    return report;
+  };
+
+  const unlinkExperimentFromSharedTlc = async (sharedTlcId, unlinkExperimentId) => {
+    const patches = buildUnlinkExperimentFromSharedTlcPatches(
+      allExperimentsRef.current,
+      sharedTlcId,
+      unlinkExperimentId
+    );
+    const results = [];
+    for (const item of patches) {
+      const target = allExperimentsRef.current.find((e) => e.id === item.experimentId);
+      if (!target || target.inTrash || target.creatorId !== currentUser?.uid) continue;
+      results.push(await updateExperiment(item.experimentId, item.patch));
+    }
+    return results;
+  };
+
+  // ============================================================================
+  // P1 #9, #10 & #17: BULK TIMERS, BULK BENCH UPDATES & OPTIMAL CONDITION
+  // ============================================================================
+  const executeBulkTimerAction = async (
+    ids = [],
+    { action = 'start', note = '', operationId = `btimer-${crypto.randomUUID()}` } = {}
+  ) => {
+    const actionIso = new Date().toISOString();
+    const preview = previewBulkTimerOperation(allExperimentsRef.current, ids, action);
+    const report = {
+      operationId,
+      action,
+      saved: [],
+      pending: [],
+      failed: [],
+      skipped: preview.skipped.map((s) => ({ id: s.experiment.id, code: s.experiment.code, reason: s.reason }))
+    };
+
+    for (const exp of preview.valid) {
+      let full = exp._summaryOnly ? (await hydrateFullExperiment(exp.id)) || exp : exp;
+      const patch = buildBulkTimerPatchForExperiment(full, {
+        action,
+        actionIso,
+        operationId,
+        note
+      });
+      if (!patch) continue;
+      const res = await updateExperiment(full.id, patch);
+      if (res?.success) {
+        if (res.pending) report.pending.push(full.code);
+        else report.saved.push(full.code);
+      } else {
+        report.failed.push({ id: full.id, code: full.code, reason: res?.error?.message || 'Lưu thất bại' });
+      }
+    }
+
+    return report;
+  };
+
+  const executeBulkBenchUpdate = async (
+    ids = [],
+    {
+      temperature = '',
+      stirringSpeed = '',
+      quickNoteText = '',
+      noteTimestamp = '',
+      checkpointMinutes = '',
+      checkpointKind = 'tlc',
+      checkpointLabel = ''
+    } = {}
+  ) => {
+    const cleanIds = [...new Set(asArray(ids).filter(Boolean))];
+    const nowIso = noteTimestamp ? new Date(noteTimestamp).toISOString() : new Date().toISOString();
+    const report = { saved: [], pending: [], failed: [] };
+
+    for (const id of cleanIds) {
+      let target = allExperimentsRef.current.find((e) => e.id === id);
+      if (!target || target.inTrash || target.archived) continue;
+      if (target._summaryOnly) {
+        target = (await hydrateFullExperiment(id)) || target;
+      }
+
+      const patch = {};
+      if (String(temperature || '').trim() || String(stirringSpeed || '').trim()) {
+        patch.reactionTimer = {
+          ...target.reactionTimer,
+          ...(String(temperature || '').trim() ? { temperature: String(temperature).trim() } : {}),
+          ...(String(stirringSpeed || '').trim() ? { stirringSpeed: String(stirringSpeed).trim() } : {})
+        };
+      }
+
+      if (String(quickNoteText || '').trim()) {
+        const noteEntry = {
+          id: `qnote-${crypto.randomUUID()}`,
+          text: String(quickNoteText).trim(),
+          createdAt: nowIso
+        };
+        patch.quickNotes = [noteEntry, ...asArray(target.quickNotes)];
+      }
+
+      const mins = Number(String(checkpointMinutes || '').replace(',', '.'));
+      if (Number.isFinite(mins) && mins > 0) {
+        const chk = createCheckpoint({
+          kind: checkpointKind,
+          offsetMinutes: mins,
+          label: String(checkpointLabel || '').trim() || undefined,
+          reactionTimer: patch.reactionTimer || target.reactionTimer
+        });
+        patch.checkpoints = [...asArray(target.checkpoints), chk];
+      }
+
+      if (Object.keys(patch).length === 0) continue;
+      const res = await updateExperiment(id, patch);
+      if (res?.success) {
+        if (res.pending) report.pending.push(target.code);
+        else report.saved.push(target.code);
+      } else {
+        report.failed.push({ id, code: target.code, reason: res?.error?.message || 'Lưu thất bại' });
+      }
+    }
+
+    return report;
+  };
+
+  const markOptimalCondition = async (experimentId, { isOptimal = true, reason = '' } = {}) => {
+    const target = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!target || target.inTrash) throw new Error('Không tìm thấy phản ứng.');
+    const payload = isOptimal
+      ? {
+          isOptimal: true,
+          reason: String(reason || '').trim(),
+          markedAt: new Date().toISOString()
+        }
+      : null;
+    return requireSuccess(await updateExperiment(experimentId, { optimalCondition: payload }));
+  };
+
+  const repeatOptimalExperiment = async (
+    experimentId,
+    { newCode = '', newTitle = '', addToToday = true } = {}
+  ) => {
+    let source = allExperimentsRef.current.find((e) => e.id === experimentId);
+    if (!source || source.inTrash) throw new Error('Không tìm thấy phản ứng tối ưu để lặp lại.');
+    if (source._summaryOnly) {
+      source = (await hydrateFullExperiment(experimentId)) || source;
+    }
+    const created = await createRunsFromTemplate({
+      source,
+      baseCode: String(newCode || `${source.code}-REP`).trim(),
+      baseTitle: String(newTitle || `${source.title} (Lặp lại điều kiện tối ưu)`).trim(),
+      projectName: source.projectName || '',
+      seriesId: source.seriesId || '',
+      seriesName: source.seriesName || '',
+      conditionLabel: `Lặp lại từ ${source.code}${source.conditionLabel ? ` · ${source.conditionLabel}` : ''}`
+    });
+    if (created[0]) {
+      await updateExperiment(created[0].id, {
+        repeatedFromExperimentId: source.id,
+        repeatedFromCode: source.code || '',
+        ...(source.projectId ? { projectId: source.projectId } : {}),
+        ...(source.topicId ? { topicId: source.topicId, topicName: source.topicName || '' } : {})
+      });
+      if (addToToday) addExperimentsToToday([created[0].id]);
+    }
+    return created[0];
+  };
+
   // ============================================================================
   // WAVE 2: SAMPLE REGISTRY, QR LINEAGE & ANALYTICAL RECORD LINKING
   // ============================================================================
@@ -981,7 +1636,8 @@ export const ExperimentProvider = ({ children }) => {
         ...target.columnAndYield,
         eppendorfYield: {
           ...target.columnAndYield?.eppendorfYield,
-          purityHplc: areaText
+          purityHplc: areaText,
+          hplcConfirmed: true
         }
       };
     }
@@ -1017,13 +1673,60 @@ export const ExperimentProvider = ({ children }) => {
         try {
           if (file.size > 50 * 1024 * 1024) throw new Error('Tệp JSON tối đa 50 MB.');
           const { items: parsed, remoteAssetCount, weighingWarnings } = prepareDemoImport(JSON.parse(e.target.result), { allowRemoteImages: !isDemoBackend });
-          const tagged = parsed.map((item) => ({
-            ...item, id: `EXP-${crypto.randomUUID()}`, sourceId: item.id,
-            revision: 0, auditTrail: [], inTrash: false, trashedAt: null,
-            creatorId: importUser.uid, creatorEmail: importUser.email,
-            creatorName: importUser.displayName, researcher: item.researcher || importUser.displayName,
-            updatedAt: new Date().toISOString()
-          }));
+          // Remap internal batch IDs so Shared TLC lanes & Multi-Step Synthesis edges stay intact on Export -> Re-import!
+          const idRemap = new Map(parsed.map((item) => [item.id, `EXP-${crypto.randomUUID()}`]));
+          const tagged = parsed.map((item) => {
+            const newExpId = idRemap.get(item.id);
+            const remappedStoich = asArray(item.stoichiometry).map((row) =>
+              row?.sourceSampleRef?.experimentId && idRemap.has(row.sourceSampleRef.experimentId)
+                ? {
+                    ...row,
+                    sourceSampleRef: {
+                      ...row.sourceSampleRef,
+                      experimentId: idRemap.get(row.sourceSampleRef.experimentId)
+                    }
+                  }
+                : row
+            );
+            const remappedTlc = asArray(item.tlcTimeline).map((plate) =>
+              plate?.isSharedPlate
+                ? {
+                    ...plate,
+                    participantExperimentIds: asArray(plate.participantExperimentIds).map((pid) => idRemap.get(pid) || pid),
+                    lanes: asArray(plate.lanes).map((lane) => ({
+                      ...lane,
+                      experimentId: lane.experimentId ? idRemap.get(lane.experimentId) || lane.experimentId : null
+                    }))
+                  }
+                : plate
+            );
+            const remappedPredecessors = asArray(item.stepPredecessors).map((pred) =>
+              typeof pred === 'string'
+                ? idRemap.get(pred) || pred
+                : { ...pred, experimentId: idRemap.get(pred.experimentId) || pred.experimentId }
+            );
+
+            return {
+              ...item,
+              id: newExpId,
+              sourceId: item.id,
+              stoichiometry: remappedStoich,
+              tlcTimeline: remappedTlc,
+              ...(item.stepPredecessors ? { stepPredecessors: remappedPredecessors } : {}),
+              ...(item.repeatedFromExperimentId && idRemap.has(item.repeatedFromExperimentId)
+                ? { repeatedFromExperimentId: idRemap.get(item.repeatedFromExperimentId) }
+                : {}),
+              revision: 0,
+              auditTrail: [],
+              inTrash: false,
+              trashedAt: null,
+              creatorId: importUser.uid,
+              creatorEmail: importUser.email,
+              creatorName: importUser.displayName,
+              researcher: item.researcher || importUser.displayName,
+              updatedAt: new Date().toISOString()
+            };
+          });
           const result = requireSuccess(await importDemoExperiments(tagged, importUser));
           setActiveExperimentId(tagged[0].id);
           resolve({ success: true, count: result.count, remoteAssetCount, weighingWarnings });
@@ -1069,6 +1772,7 @@ export const ExperimentProvider = ({ children }) => {
         cloudReconciled,
         cloudReconciledAt,
         savingIdsSet,
+        failedSaveIdsSet,
         conflictTargetId,
         openConflictDialog: (id) => setConflictTargetId(id),
         closeConflictDialog: () => setConflictTargetId(null),
@@ -1079,6 +1783,51 @@ export const ExperimentProvider = ({ children }) => {
         templateModalSource,
         openTemplateBuilder,
         closeTemplateBuilder: () => setTemplateModalSource(null),
+        // MedChem ELN 3.0 Today Plan, Archive & Bulk Actions
+        todayPlanState,
+        todayDateKey,
+        addExperimentsToToday,
+        removeExperimentsFromToday,
+        scheduleExperimentsForDate,
+        moveExperimentsToTomorrow,
+        setWorkbenchSortMode,
+        reorderManualWorkbenchItem,
+        archiveExperiments,
+        unarchiveExperiments,
+        // MedChem ELN 3.0 Project Grouping & Undo
+        groupingUndoHistory,
+        commitGroupingOperation,
+        undoGroupingOperation,
+        organizerModalConfig,
+        openProjectOrganizerModal: (config) => setOrganizerModalConfig(config || { selectedIds: [] }),
+        closeProjectOrganizerModal: () => setOrganizerModalConfig(null),
+        // MedChem ELN 3.0 Personal Chemical Library, Matrix & Scale-up/down
+        chemicalLibrary,
+        saveChemicalToLibrary,
+        deleteChemicalFromLibrary,
+        mergeChemicalsInLibrary,
+        addSynthesizedProductToLibrary,
+        chemLibraryModalOpen,
+        setChemLibraryModalOpen,
+        matrixModalConfig,
+        openReactionMatrixModal: (config) => setMatrixModalConfig(config || { mode: 'blank' }),
+        closeReactionMatrixModal: () => setMatrixModalConfig(null),
+        createRunsFromMatrix,
+        scaleModalSourceId,
+        openScaleModal: (id) => setScaleModalSourceId(id),
+        closeScaleModal: () => setScaleModalSourceId(null),
+        createScaledExperiment,
+        // MedChem ELN 3.0 Shared Multi-Reaction TLC
+        sharedTlcModalConfig,
+        openSharedTlcModal: (config) => setSharedTlcModalConfig(config),
+        closeSharedTlcModal: () => setSharedTlcModalConfig(null),
+        saveSharedTlcPlate,
+        unlinkExperimentFromSharedTlc,
+        // MedChem ELN 3.0 Bulk Timers, Bench Updates & Optimal Conditions
+        executeBulkTimerAction,
+        executeBulkBenchUpdate,
+        markOptimalCondition,
+        repeatOptimalExperiment,
         togglePinExperiment,
         addExperimentCheckpoint,
         completeExperimentCheckpoint,

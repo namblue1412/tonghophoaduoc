@@ -390,3 +390,576 @@ export function buildTodayWorkbenchList(experiments = [], { nowMs = Date.now(), 
 
   return cards;
 }
+
+// ============================================================================
+// MEDCHEM ELN 3.0 — NATURAL CODE COLLATOR, INDEPENDENT TODAY PLAN, ARCHIVE & BULK TIMERS
+// ============================================================================
+
+const VI_NATURAL_COLLATOR = new Intl.Collator('vi', {
+  numeric: true,
+  sensitivity: 'base'
+});
+
+export const WORKBENCH_SORT_MODES = Object.freeze([
+  { id: 'code_asc', label: 'Mã phản ứng A → Z (Mặc định)' },
+  { id: 'code_desc', label: 'Mã phản ứng Z → A' },
+  { id: 'project', label: 'Theo Dự án / Loạt' },
+  { id: 'started_at', label: 'Theo giờ bắt đầu khuấy' },
+  { id: 'next_check', label: 'Theo mốc kiểm tra kế tiếp' },
+  { id: 'manual', label: 'Thủ công (Kéo thả / Lên-Xuống)' }
+]);
+
+export const TODAY_PLAN_STORAGE_PREFIX = 'medchem_today_plan_v3';
+
+function normalizeCodeForSort(rawCode) {
+  return String(rawCode ?? '').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Natural alphanumeric Vietnamese comparator for reaction codes:
+ * D1-01 < D1-02 < D1-03 < D1-09 < D1-10 < D2-01 < D10-01.
+ * Empty codes always sort last. Ties break by raw code string, then stable `id` (NEVER `updatedAt`!).
+ */
+export function compareExperimentCodesNatural(expA, expB) {
+  const rawA = String(expA?.code ?? '');
+  const rawB = String(expB?.code ?? '');
+  const normA = normalizeCodeForSort(rawA);
+  const normB = normalizeCodeForSort(rawB);
+
+  if (!normA && normB) return 1;
+  if (normA && !normB) return -1;
+  if (normA && normB) {
+    const cmp = VI_NATURAL_COLLATOR.compare(normA, normB);
+    if (cmp !== 0) return cmp;
+    const exactCmp = rawA.localeCompare(rawB, 'vi');
+    if (exactCmp !== 0) return exactCmp;
+  }
+  return String(expA?.id ?? '').localeCompare(String(expB?.id ?? ''));
+}
+
+function getEarliestSessionStartMs(exp) {
+  const timer = exp?.reactionTimer || {};
+  const times = [];
+  if (timer.lastStartTime) {
+    const t = Date.parse(timer.lastStartTime);
+    if (Number.isFinite(t)) times.push(t);
+  }
+  for (const it of asArray(timer.intervals)) {
+    const t = Date.parse(it?.startTime);
+    if (Number.isFinite(t)) times.push(t);
+  }
+  return times.length > 0 ? Math.min(...times) : Infinity;
+}
+
+/**
+ * Sorts experiments deterministically without jumping when TLC, notes, timer status,
+ * sync timestamps (`updatedAt`), or alerts change (unless the user explicitly picks `next_check`).
+ */
+export function sortExperimentsStable(
+  experiments = [],
+  { sortMode = 'code_asc', manualOrderIds = [], nowMs = Date.now() } = {}
+) {
+  const list = [...asArray(experiments)];
+
+  if (sortMode === 'manual') {
+    const indexMap = new Map();
+    asArray(manualOrderIds).forEach((id, idx) => {
+      if (id && !indexMap.has(id)) indexMap.set(id, idx);
+    });
+    list.sort((a, b) => {
+      const idxA = indexMap.has(a.id) ? indexMap.get(a.id) : Infinity;
+      const idxB = indexMap.has(b.id) ? indexMap.get(b.id) : Infinity;
+      if (idxA !== idxB) return idxA - idxB;
+      // Newly added experiments not yet in manualOrderIds append to the end in natural code order
+      return compareExperimentCodesNatural(a, b);
+    });
+    return list;
+  }
+
+  if (sortMode === 'code_desc') {
+    list.sort((a, b) => {
+      const normA = normalizeCodeForSort(a?.code);
+      const normB = normalizeCodeForSort(b?.code);
+      if (!normA && normB) return 1;
+      if (normA && !normB) return -1;
+      return -compareExperimentCodesNatural(a, b);
+    });
+    return list;
+  }
+
+  if (sortMode === 'project') {
+    list.sort((a, b) => {
+      const projA = String(a?.projectName || a?.seriesName || '').trim();
+      const projB = String(b?.projectName || b?.seriesName || '').trim();
+      if (!projA && projB) return 1;
+      if (projA && !projB) return -1;
+      if (projA && projB) {
+        const cmp = VI_NATURAL_COLLATOR.compare(projA, projB);
+        if (cmp !== 0) return cmp;
+      }
+      return compareExperimentCodesNatural(a, b);
+    });
+    return list;
+  }
+
+  if (sortMode === 'started_at') {
+    list.sort((a, b) => {
+      const startA = getEarliestSessionStartMs(a);
+      const startB = getEarliestSessionStartMs(b);
+      if (startA !== startB) return startA - startB;
+      return compareExperimentCodesNatural(a, b);
+    });
+    return list;
+  }
+
+  if (sortMode === 'next_check') {
+    const nextRem = (exp) => {
+      const evals = asArray(exp?.checkpoints)
+        .map((chk) => evaluateCheckpoint(chk, exp?.reactionTimer, nowMs))
+        .filter((ev) => ev.state !== 'completed');
+      if (!evals.length) return Infinity;
+      return Math.min(...evals.map((ev) => ev.remainingSeconds));
+    };
+    list.sort((a, b) => {
+      const remA = nextRem(a);
+      const remB = nextRem(b);
+      if (remA !== remB) return remA - remB;
+      return compareExperimentCodesNatural(a, b);
+    });
+    return list;
+  }
+
+  // Default: 'code_asc' (Natural code order)
+  list.sort(compareExperimentCodesNatural);
+  return list;
+}
+
+/**
+ * Moves `targetId` up (-1), down (+1), or before/at `beforeId` inside a manual order array,
+ * seeded with the full visible ID list so every item has a stable index.
+ */
+export function reorderManualExperimentIds(currentVisibleIds = [], existingManualIds = [], targetId, action) {
+  const baseOrder = [];
+  const seen = new Set();
+  for (const id of [...asArray(existingManualIds), ...asArray(currentVisibleIds)]) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      baseOrder.push(id);
+    }
+  }
+  const fromIdx = baseOrder.indexOf(targetId);
+  if (fromIdx < 0) return baseOrder;
+
+  if (action === 'up' || action === 'down') {
+    // Move relative to the currently visible subset so hidden items don't swallow a single click
+    const visibleInOrder = baseOrder.filter((id) => currentVisibleIds.includes(id));
+    const visIdx = visibleInOrder.indexOf(targetId);
+    const swapVisIdx = action === 'up' ? visIdx - 1 : visIdx + 1;
+    if (visIdx < 0 || swapVisIdx < 0 || swapVisIdx >= visibleInOrder.length) return baseOrder;
+    const neighborId = visibleInOrder[swapVisIdx];
+    const toIdx = baseOrder.indexOf(neighborId);
+    const copy = [...baseOrder];
+    [copy[fromIdx], copy[toIdx]] = [copy[toIdx], copy[fromIdx]];
+    return copy;
+  }
+
+  if (action && typeof action === 'object' && action.targetId && action.targetId !== targetId) {
+    const copy = baseOrder.filter((id) => id !== targetId);
+    const toIdx = copy.indexOf(action.targetId);
+    if (toIdx < 0) return [...copy, targetId];
+    copy.splice(toIdx, 0, targetId);
+    return copy;
+  }
+
+  return baseOrder;
+}
+
+// ============================================================================
+// LOCAL CALENDAR DATE & ACCOUNT-SCOPED TODAY PLAN STORAGE
+// ============================================================================
+
+export function formatLocalDateKey(dateOrMs = new Date()) {
+  const d = dateOrMs instanceof Date ? dateOrMs : new Date(dateOrMs);
+  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+  return `${valid.getFullYear()}-${String(valid.getMonth() + 1).padStart(2, '0')}-${String(valid.getDate()).padStart(2, '0')}`;
+}
+
+export function offsetLocalDateKey(baseDateKey, deltaDays = 1) {
+  const m = String(baseDateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const base = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0)
+    : new Date();
+  base.setDate(base.getDate() + Number(deltaDays || 0));
+  return formatLocalDateKey(base);
+}
+
+function resolveStorage(explicitStorage) {
+  if (explicitStorage !== undefined) return explicitStorage;
+  try {
+    return typeof globalThis !== 'undefined' && globalThis.localStorage
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getTodayPlanStorageKey(uid) {
+  return `${TODAY_PLAN_STORAGE_PREFIX}:${String(uid || '').trim()}`;
+}
+
+export function emptyTodayPlanState() {
+  return {
+    byDate: {},
+    excludedByDate: {},
+    sortMode: 'code_asc',
+    pinnedSortMode: 'code_asc',
+    manualTodayOrder: [],
+    manualPinnedOrder: []
+  };
+}
+
+export function readTodayPlanState(uid, explicitStorage) {
+  if (!uid) return emptyTodayPlanState();
+  const storage = resolveStorage(explicitStorage);
+  if (!storage) return emptyTodayPlanState();
+  try {
+    const raw = storage.getItem(getTodayPlanStorageKey(uid));
+    if (!raw) return emptyTodayPlanState();
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return emptyTodayPlanState();
+    return {
+      byDate: parsed.byDate && typeof parsed.byDate === 'object' ? parsed.byDate : {},
+      excludedByDate:
+        parsed.excludedByDate && typeof parsed.excludedByDate === 'object' ? parsed.excludedByDate : {},
+      sortMode: parsed.sortMode || 'code_asc',
+      pinnedSortMode: parsed.pinnedSortMode || 'code_asc',
+      manualTodayOrder: asArray(parsed.manualTodayOrder),
+      manualPinnedOrder: asArray(parsed.manualPinnedOrder)
+    };
+  } catch {
+    return emptyTodayPlanState();
+  }
+}
+
+export function writeTodayPlanState(uid, nextState, explicitStorage) {
+  if (!uid) return emptyTodayPlanState();
+  const safe = {
+    ...emptyTodayPlanState(),
+    ...(nextState || {})
+  };
+  const storage = resolveStorage(explicitStorage);
+  if (storage) {
+    try {
+      storage.setItem(getTodayPlanStorageKey(uid), JSON.stringify(safe));
+    } catch {}
+  }
+  return safe;
+}
+
+export function scheduleIdsForDateInPlan(planState, ids = [], targetDateKey, { removeFromDateKey = null } = {}) {
+  const cleanIds = [...new Set(asArray(ids).filter(Boolean))];
+  if (!cleanIds.length || !targetDateKey) return planState || emptyTodayPlanState();
+  const current = planState || emptyTodayPlanState();
+  const nextByDate = { ...current.byDate };
+  const nextExcluded = { ...current.excludedByDate };
+
+  if (removeFromDateKey && removeFromDateKey !== targetDateKey) {
+    nextByDate[removeFromDateKey] = asArray(nextByDate[removeFromDateKey]).filter(
+      (id) => !cleanIds.includes(id)
+    );
+    nextExcluded[removeFromDateKey] = [
+      ...new Set([...asArray(nextExcluded[removeFromDateKey]), ...cleanIds])
+    ];
+  }
+
+  nextByDate[targetDateKey] = [
+    ...new Set([...asArray(nextByDate[targetDateKey]), ...cleanIds])
+  ];
+  nextExcluded[targetDateKey] = asArray(nextExcluded[targetDateKey]).filter(
+    (id) => !cleanIds.includes(id)
+  );
+
+  return {
+    ...current,
+    byDate: nextByDate,
+    excludedByDate: nextExcluded
+  };
+}
+
+export function removeIdsFromDateInPlan(planState, ids = [], dateKey) {
+  const cleanIds = new Set(asArray(ids).filter(Boolean));
+  if (!cleanIds.size || !dateKey) return planState || emptyTodayPlanState();
+  const current = planState || emptyTodayPlanState();
+  return {
+    ...current,
+    byDate: {
+      ...current.byDate,
+      [dateKey]: asArray(current.byDate?.[dateKey]).filter((id) => !cleanIds.has(id))
+    },
+    excludedByDate: {
+      ...current.excludedByDate,
+      [dateKey]: [...new Set([...asArray(current.excludedByDate?.[dateKey]), ...cleanIds])]
+    }
+  };
+}
+
+/**
+ * Checks whether an experiment can be archived.
+ * Active stirring timers MUST NOT be archived while running.
+ */
+export function canArchiveExperiment(experiment) {
+  if (!experiment || experiment.inTrash) {
+    return { allowed: false, reason: 'Không thể lưu trữ phản ứng đã nằm trong thùng rác.' };
+  }
+  if (experiment.reactionTimer?.status === 'running') {
+    return {
+      allowed: false,
+      reason: `Phản ứng ${experiment.code || ''} đang chạy đồng hồ khuấy. Vui lòng tạm dừng hoặc dừng đồng hồ trước khi lưu trữ.`
+    };
+  }
+  return { allowed: true, reason: '' };
+}
+
+/**
+ * Partitions an account's experiments into the 5 independent v3 views:
+ * - `today`: ONLY experiments explicitly planned for `todayDateKey` (via `todayPlan.byDate[todayDateKey]` or `exp.plannedDate === todayDateKey`, minus `excludedByDate[todayDateKey]`)!
+ *            NEVER auto-adds paused/workup/purification/pinned/recently-edited runs!
+ * - `pinned`: `exp.pinned && !exp.archived && !exp.inTrash`
+ * - `running`: `exp.reactionTimer?.status === 'running' && !exp.inTrash` (includes overnight runs!)
+ * - `allActive`: `!exp.archived && !exp.inTrash`
+ * - `archived`: `exp.archived && !exp.inTrash`
+ * Plus `yesterdayCarryover`: unfinished experiments from yesterday's plan not yet in today's plan.
+ */
+export function buildV3WorkbenchPartitions(
+  experiments = [],
+  {
+    todayDateKey = formatLocalDateKey(),
+    planState = emptyTodayPlanState(),
+    nowMs = Date.now(),
+    savingIds = new Set(),
+    failedSaveIds = new Set()
+  } = {}
+) {
+  const safePlan = planState || emptyTodayPlanState();
+  const explicitTodaySet = new Set(asArray(safePlan.byDate?.[todayDateKey]));
+  const excludedTodaySet = new Set(asArray(safePlan.excludedByDate?.[todayDateKey]));
+  const yesterdayKey = offsetLocalDateKey(todayDateKey, -1);
+  const yesterdaySet = new Set(asArray(safePlan.byDate?.[yesterdayKey]));
+
+  const nonTrashed = asArray(experiments).filter((e) => e && !e.inTrash);
+
+  const isSelectedForToday = (exp) => {
+    if (!exp || exp.inTrash || exp.archived) return false;
+    if (excludedTodaySet.has(exp.id)) return false;
+    return explicitTodaySet.has(exp.id) || String(exp.plannedDate || '').trim() === todayDateKey;
+  };
+
+  const todayRaw = nonTrashed.filter(isSelectedForToday);
+  const pinnedRaw = nonTrashed.filter((e) => Boolean(e.pinned) && !e.archived);
+  const runningRaw = nonTrashed.filter((e) => e.reactionTimer?.status === 'running');
+  const allActiveRaw = nonTrashed.filter((e) => !e.archived);
+  const archivedRaw = nonTrashed.filter((e) => Boolean(e.archived));
+
+  const todaySorted = sortExperimentsStable(todayRaw, {
+    sortMode: safePlan.sortMode || 'code_asc',
+    manualOrderIds: safePlan.manualTodayOrder,
+    nowMs
+  });
+
+  const pinnedSorted = sortExperimentsStable(pinnedRaw, {
+    sortMode: safePlan.pinnedSortMode || safePlan.sortMode || 'code_asc',
+    manualOrderIds: safePlan.manualPinnedOrder,
+    nowMs
+  });
+
+  const runningSorted = sortExperimentsStable(runningRaw, {
+    sortMode: 'code_asc',
+    nowMs
+  });
+
+  const allActiveSorted = sortExperimentsStable(allActiveRaw, {
+    sortMode: safePlan.sortMode || 'code_asc',
+    manualOrderIds: safePlan.manualTodayOrder,
+    nowMs
+  });
+
+  const archivedSorted = sortExperimentsStable(archivedRaw, {
+    sortMode: 'code_asc',
+    nowMs
+  });
+
+  const todayIdSet = new Set(todaySorted.map((e) => e.id));
+
+  // Unfinished items from yesterday's explicit plan (or plannedDate === yesterdayKey) not yet in Today
+  const yesterdayCarryover = sortExperimentsStable(
+    nonTrashed.filter((e) => {
+      if (e.archived || todayIdSet.has(e.id)) return false;
+      if (e.status === 'completed' && e.reactionTimer?.status !== 'running') return false;
+      return yesterdaySet.has(e.id) || String(e.plannedDate || '').trim() === yesterdayKey;
+    }),
+    { sortMode: 'code_asc', nowMs }
+  );
+
+  const decorate = (exp) => {
+    const card = evaluateWorkbenchCard(exp, { nowMs, isSavingNow: savingIds.has(exp.id) });
+    const syncStatus = failedSaveIds.has(exp.id) && !exp.demoConflict && !exp.demoPending
+      ? {
+          code: 'failed',
+          label: 'Lưu thất bại',
+          shortLabel: 'Lỗi lưu',
+          detail: 'Thao tác lưu gần nhất chưa thành công'
+        }
+      : card.syncStatus;
+    return {
+      ...card,
+      syncStatus,
+      inToday: todayIdSet.has(exp.id)
+    };
+  };
+
+  // Compact Global Alert Summary across ALL non-trashed experiments (never hidden even when sections collapse!)
+  const allEvaluated = nonTrashed.map(decorate);
+  const runningAlerts = allEvaluated.filter((c) => c.experiment.reactionTimer?.status === 'running');
+  const overdueAlerts = allEvaluated.filter((c) => c.overdueCheckpoints.length > 0);
+  const dueSoonAlerts = allEvaluated.filter(
+    (c) => c.overdueCheckpoints.length === 0 && c.dueSoonCheckpoints.length > 0
+  );
+  const conflictAlerts = allEvaluated.filter((c) => c.syncStatus.code === 'conflict');
+  const pendingOrFailedAlerts = allEvaluated.filter(
+    (c) => c.syncStatus.code === 'local_saved' || c.syncStatus.code === 'failed'
+  );
+
+  return {
+    todayDateKey,
+    yesterdayKey,
+    todayCards: todaySorted.map(decorate),
+    pinnedCards: pinnedSorted.map(decorate),
+    // Pinned items not already rendered in Today (prevents duplicating large cards when both sections are open)
+    pinnedOnlyCards: pinnedSorted.filter((e) => !todayIdSet.has(e.id)).map(decorate),
+    runningCards: runningSorted.map(decorate),
+    allActiveExperiments: allActiveSorted,
+    archivedExperiments: archivedSorted,
+    yesterdayCarryover,
+    alerts: {
+      runningAlerts,
+      overdueAlerts,
+      dueSoonAlerts,
+      conflictAlerts,
+      pendingOrFailedAlerts,
+      hasAnyAlert:
+        runningAlerts.length > 0 ||
+        overdueAlerts.length > 0 ||
+        dueSoonAlerts.length > 0 ||
+        conflictAlerts.length > 0 ||
+        pendingOrFailedAlerts.length > 0
+    }
+  };
+}
+
+// ============================================================================
+// P1 #9 & #10 — BULK REACTION TIMER & BULK BENCH CONDITION OPERATIONS
+// ============================================================================
+
+/**
+ * Previews which selected experiments are eligible vs skipped for a bulk timer action
+ * ('start' | 'pause' | 'stop'), with explicit Vietnamese explanations.
+ */
+export function previewBulkTimerOperation(experiments = [], selectedIds = [], action = 'start') {
+  const idSet = new Set(asArray(selectedIds));
+  const chosen = asArray(experiments).filter((e) => idSet.has(e.id));
+  const valid = [];
+  const skipped = [];
+
+  for (const exp of chosen) {
+    if (exp.inTrash) {
+      skipped.push({ experiment: exp, reason: 'Đang nằm trong thùng rác' });
+      continue;
+    }
+    if (exp.archived) {
+      skipped.push({ experiment: exp, reason: 'Đang ở mục Lưu trữ — cần khôi phục trước khi bấm giờ' });
+      continue;
+    }
+    const timerStatus = exp.reactionTimer?.status || 'idle';
+    if (action === 'start') {
+      if (timerStatus === 'running') {
+        skipped.push({ experiment: exp, reason: 'Đồng hồ đang chạy sẵn — bỏ qua để không nhân đôi phiên' });
+      } else {
+        valid.push(exp);
+      }
+    } else if (action === 'pause' || action === 'stop') {
+      if (timerStatus !== 'running') {
+        skipped.push({ experiment: exp, reason: 'Đồng hồ chưa chạy — không cần dừng' });
+      } else {
+        valid.push(exp);
+      }
+    }
+  }
+
+  return { action, valid, skipped };
+}
+
+/**
+ * Computes the next `reactionTimer` + `status` + `checkpoints` patch for one experiment
+ * participating in a bulk timer action at shared `actionIso` with idempotent `operationId`.
+ */
+export function buildBulkTimerPatchForExperiment(
+  exp,
+  { action = 'start', actionIso = new Date().toISOString(), operationId = 'bulk-op', note = '' } = {}
+) {
+  const timer = exp?.reactionTimer || {};
+  const intervals = asArray(timer.intervals);
+  const actionMs = Date.parse(actionIso) || Date.now();
+  const intervalId = `interval-${operationId}-${exp.id}`;
+
+  // Idempotency guard: if this operationId was already applied to this experiment, return null (no-op)
+  if (timer.lastBulkTimerOpId === operationId || intervals.some((it) => it?.id === intervalId)) {
+    return null;
+  }
+
+  if (action === 'start') {
+    if (timer.status === 'running') return null;
+    const nextTimer = {
+      ...timer,
+      status: 'running',
+      totalSeconds: timerTotal({ intervals }),
+      lastStartTime: actionIso,
+      lastBulkTimerOpId: operationId,
+      intervals
+    };
+    return {
+      status: 'running',
+      reactionTimer: nextTimer,
+      checkpoints: syncCheckpointsWithTimer(exp.checkpoints, nextTimer, actionMs)
+    };
+  }
+
+  if (action === 'pause' || action === 'stop') {
+    if (timer.status !== 'running') return null;
+    const startMs = timer.lastStartTime ? Date.parse(timer.lastStartTime) : actionMs;
+    const elapsed = Number.isFinite(startMs) && actionMs >= startMs ? Math.floor((actionMs - startMs) / 1000) : 0;
+    const newInterval = {
+      id: intervalId,
+      startTime: timer.lastStartTime || actionIso,
+      endTime: actionIso,
+      durationSeconds: elapsed,
+      note: String(note || '').trim() || `Phiên #${intervals.length + 1}`
+    };
+    const nextIntervals = [newInterval, ...intervals];
+    const nextTimer = {
+      ...timer,
+      status: action === 'stop' ? 'stopped' : 'paused',
+      totalSeconds: timerTotal({ intervals: nextIntervals }),
+      lastStartTime: null,
+      lastBulkTimerOpId: operationId,
+      intervals: nextIntervals
+    };
+    return {
+      status: action === 'stop' ? (exp.status === 'running' ? 'workup' : exp.status) : 'paused',
+      reactionTimer: nextTimer,
+      checkpoints: syncCheckpointsWithTimer(exp.checkpoints, nextTimer, actionMs)
+    };
+  }
+
+  return null;
+}
