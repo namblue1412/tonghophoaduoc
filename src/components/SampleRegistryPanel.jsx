@@ -185,6 +185,10 @@ export function SampleRegistryPanel({
 
   useEffect(() => {
     setAnalyticsFeedback(null);
+    setAnaKind('HPLC');
+    setAnaMethod('');
+    setAnaFound('');
+    setAnaNotes('');
     setHplcArea('');
     setSyncHplcArea(false);
     if (!activeInspectedEntry) return;

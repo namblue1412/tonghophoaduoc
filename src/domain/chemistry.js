@@ -110,3 +110,241 @@ export function rfValue(distance, front) {
   const d = decimal(distance, NaN), f = decimal(front, NaN);
   return Number.isFinite(d) && d >= 0 && f > 0 && d <= f ? d / f : null;
 }
+
+/**
+ * Distinguishes strictly between empty (''), valid number (including 0), and malformed input.
+ */
+export function parseStrictDecimal(value) {
+  if (value === '' || value == null || (typeof value === 'string' && value.trim() === '')) {
+    return { state: 'empty', value: null };
+  }
+  const num = decimal(value, NaN);
+  if (!Number.isFinite(num)) {
+    return { state: 'invalid', value: null };
+  }
+  return { state: 'valid', value: num };
+}
+
+/**
+ * Validates HPLC Area (%) across read and write paths (UI, CSV, PDF, Reports):
+ * - Accepts 0 to 100 inclusive (including 0 / 0,00 when confirmed or backed by HPLC evidence).
+ * - Legacy unconfirmed default '0' is treated as unknown (`value: null`), never inferred from product mass.
+ * - Out-of-range values (e.g. 105, -1) are NEVER clamped to 100/0; raw text is preserved and `error` is reported.
+ */
+export function validateHplcAreaValue(rawValue, { isConfirmed = false, hasHplcAnalytics = false } = {}) {
+  const text = String(rawValue ?? '').trim();
+  if (text === '') {
+    return { state: 'empty', value: null, raw: '', error: '' };
+  }
+  // Strict unsigned/signed decimal check without silent stripping
+  const normalized = text.replace(',', '.');
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) {
+    return {
+      state: 'invalid',
+      value: null,
+      raw: text,
+      error: 'HPLC area% không đúng định dạng số (nhập từ 0 đến 100).'
+    };
+  }
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    return {
+      state: 'invalid',
+      value: null,
+      raw: text,
+      error: 'HPLC area% phải nằm trong khoảng 0–100% (không tự cắt về 100%).'
+    };
+  }
+  const hasExplicitZeroPrecision = /^0[.,]0+$/.test(text);
+  if (num === 0 && !isConfirmed && !hasHplcAnalytics && !hasExplicitZeroPrecision) {
+    return { state: 'unconfirmed_zero', value: null, raw: text, error: '' };
+  }
+  return { state: 'valid', value: num, raw: text, error: '' };
+}
+
+/**
+ * Computes exact planned reagent mass (without intermediate rounding) from limiting planned moles,
+ * target equivalents (Eq), molecular weight (MW), and purity (%).
+ */
+export function computePlannedReagentMass({
+  limitingMol = 0,
+  plannedEq = 1,
+  mw = '',
+  purity = '100',
+  massUnit = 'g'
+} = {}) {
+  const eqParsed = parseStrictDecimal(plannedEq);
+  if (eqParsed.state === 'empty') return { plannedMol: 0, plannedMass: '', error: '' };
+  if (eqParsed.state === 'invalid' || eqParsed.value < 0) {
+    return { plannedMol: 0, plannedMass: '', error: 'Đương lượng (Eq) dự kiến không hợp lệ.' };
+  }
+  if (!(limitingMol > 0)) {
+    return { plannedMol: 0, plannedMass: '', error: '' };
+  }
+  const mwParsed = parseStrictDecimal(mw);
+  if (mwParsed.state !== 'valid' || mwParsed.value <= 0) {
+    return {
+      plannedMol: limitingMol * eqParsed.value,
+      plannedMass: '',
+      error: 'Thiếu MW (> 0) để tính khối lượng dự kiến.'
+    };
+  }
+  const purityParsed =
+    purity === '' || purity == null ? { state: 'valid', value: 100 } : parseStrictDecimal(purity);
+  if (purityParsed.state !== 'valid' || purityParsed.value <= 0 || purityParsed.value > 100) {
+    return {
+      plannedMol: limitingMol * eqParsed.value,
+      plannedMass: '',
+      error: 'Độ tinh khiết dự kiến phải nằm trong (0, 100]%.'
+    };
+  }
+  const plannedMol = limitingMol * eqParsed.value;
+  const pureGrams = plannedMol * mwParsed.value;
+  const grossGrams = pureGrams / (purityParsed.value / 100);
+  const displayMass = massUnit === 'mg' ? grossGrams * 1000 : grossGrams;
+  return {
+    plannedMol,
+    plannedMass: String(displayMass),
+    error: ''
+  };
+}
+
+/**
+ * Replaces the chemical identity on an existing stoichiometry row (selected by ID).
+ * Strictly purges stale MW, formula, CAS, SMILES, lot/label purity, density, concentration,
+ * physical state, and old MW-dependent planned masses, then applies the new chemical's properties
+ * and recalculates planned mass if applicable.
+ */
+export function replaceReagentChemical(
+  row,
+  newChemicalOrName,
+  {
+    units = { mass: 'g', mole: 'mol' },
+    limitingPlannedMol = 0,
+    useConfirmedLabelPurity = false
+  } = {}
+) {
+  const chem =
+    newChemicalOrName && typeof newChemicalOrName === 'object'
+      ? newChemicalOrName
+      : { name: String(newChemicalOrName ?? '') };
+
+  const cleanName = String(chem.name ?? '').trim();
+  const newMw = chem.mw != null && String(chem.mw).trim() !== '' ? String(chem.mw).trim() : '';
+  const newFormula = chem.formula ? String(chem.formula).trim() : '';
+  const newCas = chem.cas ? String(chem.cas).trim() : '';
+  const newSmiles = chem.smiles ? String(chem.smiles).trim() : '';
+  const newSaltForm = chem.saltHydrateForm ? String(chem.saltHydrateForm).trim() : '';
+  const newDensity = chem.density != null && String(chem.density).trim() !== '' ? String(chem.density).trim() : '';
+  const rawLabelPurity =
+    chem.labelPurity != null && String(chem.labelPurity).trim() !== ''
+      ? String(chem.labelPurity).trim()
+      : '';
+  const resolvedPurity =
+    useConfirmedLabelPurity && rawLabelPurity && rawLabelPurity !== '100'
+      ? rawLabelPurity
+      : '100';
+
+  const roleType = chem.type || row?.type || 'reagent';
+  const isMediumOrSolvent = roleType === 'solvent' || roleType === 'base_acid';
+  const keepLimiting = !isMediumOrSolvent && roleType !== 'catalyst' && Boolean(row?.isLimiting);
+
+  // Preserve intentional planned equivalents / planned solvent volume, NEVER old MW-dependent planned mass!
+  const preservedPlannedRatio = isMediumOrSolvent
+    ? ''
+    : keepLimiting
+    ? '1'
+    : String(row?.plannedRatio ?? row?.molarRatioInput ?? '').trim();
+
+  const preservedPlannedVolume =
+    roleType === 'solvent' ? String(row?.plannedVolume ?? '').trim() : '';
+
+  let nextPlannedMass = '';
+  let nextPlannedError = '';
+  if (!isMediumOrSolvent) {
+    if (keepLimiting && limitingPlannedMol > 0) {
+      const calc = computePlannedReagentMass({
+        limitingMol: limitingPlannedMol,
+        plannedEq: '1',
+        mw: newMw,
+        purity: resolvedPurity,
+        massUnit: units?.mass || 'g'
+      });
+      nextPlannedMass = calc.plannedMass;
+      nextPlannedError = calc.error;
+    } else if (preservedPlannedRatio !== '' && limitingPlannedMol > 0) {
+      const calc = computePlannedReagentMass({
+        limitingMol: limitingPlannedMol,
+        plannedEq: preservedPlannedRatio,
+        mw: newMw,
+        purity: resolvedPurity,
+        massUnit: units?.mass || 'g'
+      });
+      nextPlannedMass = calc.plannedMass;
+      nextPlannedError = calc.error;
+    } else if (preservedPlannedRatio !== '' && !newMw) {
+      nextPlannedError = 'Thiếu MW (> 0) để tính khối lượng dự kiến.';
+    }
+  }
+
+  const cleaned = {
+    id: row?.id || `reagent-${crypto.randomUUID()}`,
+    type: roleType,
+    name: cleanName,
+    formula: newFormula,
+    mw: newMw,
+    cas: newCas,
+    smiles: newSmiles,
+    ...(newSaltForm ? { saltHydrateForm: newSaltForm } : {}),
+    ...(chem.id ? { chemicalId: chem.id } : {}),
+    ...(chem.lotNumber ? { lotNumber: String(chem.lotNumber).trim() } : {}),
+    ...(rawLabelPurity && rawLabelPurity !== '100' ? { labelPurity: rawLabelPurity } : {}),
+    ...(chem.sourceSampleRef ? { sourceSampleRef: structuredClone(chem.sourceSampleRef) } : {}),
+    ...(chem.id || newCas || newSmiles || chem.lotNumber
+      ? {
+          chemicalSnapshot: {
+            chemicalId: chem.id || null,
+            name: cleanName,
+            formula: newFormula,
+            mw: newMw,
+            cas: newCas,
+            smiles: newSmiles,
+            saltHydrateForm: newSaltForm,
+            lotNumber: chem.lotNumber || '',
+            labelPurity: rawLabelPurity || '100'
+          }
+        }
+      : {}),
+    purity: resolvedPurity,
+    isLimiting: keepLimiting,
+    ...(row?.stoichCoefficient != null && row?.stoichCoefficient !== '' && !isMediumOrSolvent
+      ? { stoichCoefficient: row.stoichCoefficient }
+      : {}),
+    isLiquid: Boolean(newDensity),
+    plannedRatio: preservedPlannedRatio,
+    plannedMass: nextPlannedMass,
+    plannedVolume: preservedPlannedVolume,
+    plannedMassUnit: units?.mass || 'g',
+    ...(nextPlannedError ? { plannedError: nextPlannedError } : {}),
+    theoMass: nextPlannedMass,
+    // Reset all measured & old substance-specific fields
+    actualMass: '',
+    actualVolume: '',
+    density: '',
+    notes: '',
+    moles: 0,
+    eq: 0,
+    molarRatio: 0,
+    calculationError: ''
+  };
+
+  if (isMediumOrSolvent) {
+    cleaned.concUnit = chem.concUnit || (roleType === 'base_acid' ? 'CM' : 'C%');
+    cleaned.concentration = chem.concentration != null ? String(chem.concentration) : '';
+    cleaned.concentrationPercent = chem.concentrationPercent != null ? String(chem.concentrationPercent) : '';
+    cleaned.concentrationBasis = chem.concentrationBasis || '';
+    cleaned.nFactor = chem.nFactor != null ? String(chem.nFactor) : '';
+  }
+
+  return cleaned;
+}

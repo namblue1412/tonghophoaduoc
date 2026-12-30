@@ -1,5 +1,5 @@
 import { asArray, deriveExperiment } from './experiment.js';
-import { localDate } from './chemistry.js';
+import { displayToMol, localDate, massToGrams, parseStrictDecimal, replaceReagentChemical } from './chemistry.js';
 
 export const TEMPLATE_STORAGE_PREFIX = 'medchem_protocol_templates_v1';
 
@@ -200,8 +200,41 @@ export function buildTemplateConditionPreview(sourceExperiment, sections = DEFAU
   };
 }
 
-function applyVariantOverrideToRun(runDraft, axis, rawValue) {
-  const val = String(rawValue || '').trim();
+function inferLimitingPlannedMol(stoichiometry = [], units = { mass: 'g', mole: 'mol' }) {
+  const active = asArray(stoichiometry).filter((r) => !['solvent', 'base_acid', 'catalyst'].includes(r.type));
+  const lim = active.find((r) => r.isLimiting) || active[0];
+  if (!lim) return 0;
+  if (lim.plannedMoles != null && String(lim.plannedMoles).trim() !== '') {
+    const pm = parseStrictDecimal(lim.plannedMoles);
+    if (pm.state === 'valid' && pm.value > 0) return displayToMol(pm.value, units.mole);
+  }
+  const massParsed = parseStrictDecimal(lim.plannedMass || lim.theoMass);
+  const mwParsed = parseStrictDecimal(lim.mw);
+  const purityParsed =
+    lim.purity === '' || lim.purity == null ? { state: 'valid', value: 100 } : parseStrictDecimal(lim.purity);
+  if (
+    massParsed.state === 'valid' &&
+    massParsed.value > 0 &&
+    mwParsed.state === 'valid' &&
+    mwParsed.value > 0 &&
+    purityParsed.state === 'valid' &&
+    purityParsed.value > 0
+  ) {
+    const grams = massToGrams(massParsed.value, lim.plannedMassUnit || units.mass);
+    return (grams * (purityParsed.value / 100)) / mwParsed.value;
+  }
+  return 0;
+}
+
+export function applyVariantOverrideToRun(
+  runDraft,
+  axis,
+  rawValue,
+  { targetRowId = null, chemicalEntry = null, useConfirmedLabelPurity = false } = {}
+) {
+  const isChemObject = rawValue && typeof rawValue === 'object';
+  const val = isChemObject ? String(rawValue.name || '').trim() : String(rawValue || '').trim();
+  const chemPayload = chemicalEntry || (isChemObject ? rawValue : { name: val });
   if (!val) return runDraft;
 
   if (axis === 'temperature') {
@@ -215,77 +248,41 @@ function applyVariantOverrideToRun(runDraft, axis, rawValue) {
     };
   }
 
-  if (axis === 'solvent') {
+  if (axis === 'solvent' || axis === 'catalyst' || axis === 'reagent') {
+    const roleType = axis === 'solvent' ? 'solvent' : axis === 'catalyst' ? 'catalyst' : 'reagent';
+    const labelPrefix = axis === 'solvent' ? 'Dung môi' : axis === 'catalyst' ? 'Xúc tác' : 'Tác chất';
     const stoich = asArray(runDraft.stoichiometry);
-    const firstSolventIdx = stoich.findIndex((r) => r.type === 'solvent');
-    let nextStoich;
-    if (firstSolventIdx >= 0) {
-      nextStoich = stoich.map((r, idx) =>
-        idx === firstSolventIdx ? { ...r, name: val } : r
-      );
-    } else {
-      nextStoich = [
-        ...stoich,
-        {
-          id: `reagent-${crypto.randomUUID()}`,
-          type: 'solvent',
-          name: val,
-          formula: '',
-          mw: '',
-          purity: '100',
-          concUnit: 'C%',
-          isLimiting: false,
-          theoMass: '',
-          actualMass: '',
-          actualVolume: '',
-          density: '',
-          moles: 0,
-          eq: 0,
-          molarRatio: 0,
-          notes: ''
-        }
-      ];
-    }
-    return {
-      ...runDraft,
-      conditionLabel: `Dung môi: ${val}`,
-      stoichiometry: nextStoich
-    };
-  }
+    const units = runDraft.units || { mass: 'g', mole: 'mol' };
+    const limitingPlannedMol = inferLimitingPlannedMol(stoich, units);
 
-  if (axis === 'catalyst') {
-    const stoich = asArray(runDraft.stoichiometry);
-    const firstCatIdx = stoich.findIndex((r) => r.type === 'catalyst');
+    const targetIdx = targetRowId
+      ? stoich.findIndex((r) => r.id === targetRowId)
+      : stoich.findIndex((r) => r.type === roleType);
+
     let nextStoich;
-    if (firstCatIdx >= 0) {
+    if (targetIdx >= 0) {
       nextStoich = stoich.map((r, idx) =>
-        idx === firstCatIdx ? { ...r, name: val, formula: '' } : r
+        idx === targetIdx
+          ? replaceReagentChemical(r, { ...chemPayload, type: r.type || roleType }, {
+              units,
+              limitingPlannedMol,
+              useConfirmedLabelPurity
+            })
+          : r
       );
     } else {
       nextStoich = [
         ...stoich,
-        {
-          id: `reagent-${crypto.randomUUID()}`,
-          type: 'catalyst',
-          name: val,
-          formula: '',
-          mw: '',
-          purity: '100',
-          isLimiting: false,
-          theoMass: '',
-          actualMass: '',
-          actualVolume: '',
-          density: '',
-          moles: 0,
-          eq: 0,
-          molarRatio: 0,
-          notes: ''
-        }
+        replaceReagentChemical(
+          { id: targetRowId || `reagent-${crypto.randomUUID()}`, type: roleType },
+          { ...chemPayload, type: roleType },
+          { units, limitingPlannedMol, useConfirmedLabelPurity }
+        )
       ];
     }
     return {
       ...runDraft,
-      conditionLabel: `Xúc tác: ${val}`,
+      conditionLabel: `${labelPrefix}: ${val}`,
       stoichiometry: nextStoich
     };
   }
@@ -390,9 +387,9 @@ export function buildExperimentsFromTemplate({
         rotavaporTemp: src.workup?.rotavaporTemp || '40°C',
         rotavaporPressure: src.workup?.rotavaporPressure || '',
         residueAppearance: '',
-        crudeTubes: [{ id: 'crude-tube-1', label: 'Ống 1', tareMass: '0', grossMass: '0', crudeMass: 0 }],
-        crudeTareMass: '0',
-        crudeGrossMass: '0',
+        crudeTubes: [{ id: 'crude-tube-1', label: 'Ống 1', tareMass: '', grossMass: '', crudeMass: 0 }],
+        crudeTareMass: '',
+        crudeGrossMass: '',
         crudeMass: 0,
         crudeMassSource: 'tubes',
         workupNotes: ''
@@ -405,9 +402,9 @@ export function buildExperimentsFromTemplate({
         rotavaporTemp: '40°C',
         rotavaporPressure: '',
         residueAppearance: '',
-        crudeTubes: [{ id: 'crude-tube-1', label: 'Ống 1', tareMass: '0', grossMass: '0', crudeMass: 0 }],
-        crudeTareMass: '0',
-        crudeGrossMass: '0',
+        crudeTubes: [{ id: 'crude-tube-1', label: 'Ống 1', tareMass: '', grossMass: '', crudeMass: 0 }],
+        crudeTareMass: '',
+        crudeGrossMass: '',
         crudeMass: 0,
         crudeMassSource: 'tubes',
         workupNotes: ''
@@ -440,15 +437,16 @@ export function buildExperimentsFromTemplate({
     fractionGroups: [],
     fractionTlcPlates: [],
     eppendorfYield: {
-      tubes: [{ id: 'tube-1', label: 'Ống 1', tag: 'spc', tareMass: '0', grossMass: '0', productMass: 0 }],
-      tubeTareMass: '0',
-      tubeGrossMass: '0',
+      tubes: [{ id: 'tube-1', label: 'Ống 1', tag: 'spc', tareMass: '', grossMass: '', productMass: 0 }],
+      tubeTareMass: '',
+      tubeGrossMass: '',
       productMass: 0,
       byproductMass: 0,
-      targetMW: String(cleanTarget.molecularWeight || '0'),
+      targetMW: cleanTarget.molecularWeight && cleanTarget.molecularWeight !== '0' ? String(cleanTarget.molecularWeight) : '',
       theoreticalYield: 0,
       yieldPercent: 0,
       purityHplc: '',
+      hplcConfirmed: false,
       assayMassPercent: '',
       meltingPoint: '',
       productAppearance: '',
@@ -553,7 +551,11 @@ export function buildExperimentsFromTemplate({
       title: `${String(baseTitle || 'Thí nghiệm').trim()} (${suffix}: ${String(variant.value).trim()})`,
       condLabel: ''
     });
-    const customized = applyVariantOverrideToRun(rawRun, variantAxis, variant.value);
+    const customized = applyVariantOverrideToRun(rawRun, variantAxis, variant.value, {
+      targetRowId: variant.targetRowId || null,
+      chemicalEntry: variant.chemicalEntry || null,
+      useConfirmedLabelPurity: applyConfirmedLabelPurity
+    });
     return deriveExperiment(customized);
   });
 }

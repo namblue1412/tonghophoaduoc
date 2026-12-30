@@ -1,4 +1,4 @@
-import { decimal, recalculateReagents, theoreticalMass, weighTubes } from './chemistry.js';
+import { decimal, recalculateReagents, theoreticalMass, validateHplcAreaValue, weighTubes } from './chemistry.js';
 import { validateReportProducts } from './report.js';
 
 export const asArray = (value) => Array.isArray(value) ? value.filter(Boolean) : value && typeof value === 'object' ? Object.values(value).filter(Boolean) : [];
@@ -46,8 +46,29 @@ export function deriveExperiment(exp) {
   let intervals = asArray(timer.intervals);
   if (!intervals.length && decimal(timer.totalSeconds) > 0) intervals = [{ id: 'legacy-total', durationSeconds: decimal(timer.totalSeconds), manual: true, note: 'Tổng thời gian legacy; chưa có chi tiết phiên' }];
   intervals = intervals.map((it) => ({ ...it, durationSeconds: duration(it) }));
+  const hasHplcAnalytics = asArray(exp.analytics?.records).some(
+    (r) => String(r?.kind || '').toUpperCase() === 'HPLC'
+  );
+  const hplcCheck = validateHplcAreaValue(yieldData.purityHplc, {
+    isConfirmed: Boolean(yieldData.hplcConfirmed),
+    hasHplcAnalytics
+  });
+  const normalizedTlcTimeline = asArray(exp.tlcTimeline).map((plate) => ({
+    ...plate,
+    spots: asArray(plate.spots),
+    ...(plate.lanes
+      ? {
+          lanes: asArray(plate.lanes).map((lane) => ({
+            ...lane,
+            spots: asArray(lane.spots)
+          }))
+        }
+      : {})
+  }));
   return {
     ...exp, schemaVersion: 2, units, stoichiometry,
+    archived: Boolean(exp.archived),
+    archivedAt: exp.archived ? (exp.archivedAt || null) : null,
     samples: asArray(exp.samples).map((s) => ({
       ...s,
       lineage: {
@@ -57,10 +78,27 @@ export function deriveExperiment(exp) {
     })),
     checkpoints: asArray(exp.checkpoints),
     quickNotes: asArray(exp.quickNotes),
-    equipment: asArray(exp.equipment), tlcTimeline: asArray(exp.tlcTimeline),
+    equipment: asArray(exp.equipment), tlcTimeline: normalizedTlcTimeline,
     reactionTimer: { ...timer, intervals, totalSeconds: timerTotal({ intervals }) },
     workup: { ...workup, crudeTubes, crudeMassSource, crudeMass },
-    columnAndYield: { ...column, fractions: syncedFractions, totalFractions: fractions.length, fractionGroups, fractionTlcPlates: asArray(column.fractionTlcPlates), eppendorfYield: { ...yieldData, targetMW: String(mw), tubes, productMass, byproductMass, theoreticalYield: theo, yieldPercent, assayYieldPercent } }
+    columnAndYield: {
+      ...column,
+      fractions: syncedFractions,
+      totalFractions: fractions.length,
+      fractionGroups,
+      fractionTlcPlates: asArray(column.fractionTlcPlates),
+      eppendorfYield: {
+        ...yieldData,
+        targetMW: mw > 0 ? String(mw) : (yieldData.targetMW ?? ''),
+        tubes,
+        productMass,
+        byproductMass,
+        theoreticalYield: theo,
+        yieldPercent,
+        assayYieldPercent,
+        hplcError: hplcCheck.error || ''
+      }
+    }
   };
 }
 
@@ -168,6 +206,13 @@ export function validateImport(items, { allowDraftWeighing = false, allowRemoteI
     for (const plate of asArray(item.tlcTimeline)) {
       if (plate.timestamp && !Number.isFinite(Date.parse(plate.timestamp))) throw new Error('Ngày giờ TLC không hợp lệ.');
       for (const spot of asArray(plate.spots)) if (spot.rf !== '' && spot.rf != null && (!Number.isFinite(decimal(spot.rf, NaN)) || decimal(spot.rf) < 0 || decimal(spot.rf) > 1)) throw new Error('Rf nhập phải trong 0–1.');
+      for (const lane of asArray(plate.lanes)) {
+        for (const spot of asArray(lane.spots)) {
+          if (spot.rf !== '' && spot.rf != null && (!Number.isFinite(decimal(spot.rf, NaN)) || decimal(spot.rf) < 0 || decimal(spot.rf) > 1)) {
+            throw new Error('Rf trong lane TLC chung phải trong 0–1.');
+          }
+        }
+      }
     }
   }
   return items.map(deriveExperiment);

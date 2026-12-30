@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { SummaryReport, ProductReportCards } from './SummaryReport.jsx';
 import { REPORT_SECTIONS } from '../domain/report.js';
 import { deriveExperiment } from '../domain/experiment.js';
+import { validateHplcAreaValue } from '../domain/chemistry.js';
 const n = formatDecimal;
 const stamp = (iso) => iso ? new Date(iso).toLocaleString('vi-VN', { timeZoneName: 'short' }) : 'Không có mốc gốc';
 const text = (value) => value === '' || value == null ? '—' : value;
@@ -37,10 +38,22 @@ export function ExperimentReport({ experiment, full, preview = false, onClose, s
     {included('workup') && <>
     <ReportHeading number={sectionNumber('workup')}>Xử lý sau phản ứng</ReportHeading><dl className="report-metadata"><div><dt>Dập phản ứng</dt><dd>{text(exp.workup.quenching)}</dd></div><div><dt>Dung môi chiết</dt><dd>{text(exp.workup.extractionSolvent)}</dd></div><div><dt>Rửa</dt><dd>{text(exp.workup.washing)}</dd></div><div><dt>Làm khan</dt><dd>{text(exp.workup.dryingAgent)}</dd></div></dl><p>Cô quay: {text(exp.workup.rotavaporTemp)} / {text(exp.workup.rotavaporPressure)} · Cắn thô: {n(exp.workup.crudeMass)} {exp.units.mass}</p>
     </>}
-    {included('results') && <>
-    <ReportHeading number={sectionNumber('results')}>Kết quả phân lập</ReportHeading><table className="report-results"><thead><tr><th>Sản phẩm SPC ({exp.units.mass})</th><th>Lý thuyết ({exp.units.mass})</th><th>Hiệu suất (%)</th><th>HPLC (area%)</th><th>Hiệu suất hiệu chỉnh assay (%)</th></tr></thead><tbody><tr><td>{n(yieldData.productMass)}</td><td>{n(yieldData.theoreticalYield)}</td><td>{n(yieldData.yieldPercent)}</td><td>{n(yieldData.purityHplc) || '—'}</td><td>{yieldData.assayYieldPercent == null ? '—' : n(yieldData.assayYieldPercent)}</td></tr></tbody></table>
+    {included('results') && (() => {
+      const hplcCheck = validateHplcAreaValue(yieldData.purityHplc, {
+        isConfirmed: Boolean(yieldData.hplcConfirmed),
+        hasHplcAnalytics: (exp.analytics?.records || []).some((r) => String(r?.kind || '').toUpperCase() === 'HPLC')
+      });
+      const hplcText =
+        hplcCheck.state === 'valid'
+          ? n(hplcCheck.value)
+          : hplcCheck.state === 'invalid'
+          ? `${hplcCheck.raw} (Lỗi: ngoài 0–100%)`
+          : '—';
+      return <>
+    <ReportHeading number={sectionNumber('results')}>Kết quả phân lập</ReportHeading><table className="report-results"><thead><tr><th>Sản phẩm SPC ({exp.units.mass})</th><th>Lý thuyết ({exp.units.mass})</th><th>Hiệu suất (%)</th><th>HPLC (area%)</th><th>Hiệu suất hiệu chỉnh assay (%)</th></tr></thead><tbody><tr><td>{n(yieldData.productMass)}</td><td>{n(yieldData.theoreticalYield)}</td><td>{n(yieldData.yieldPercent)}</td><td>{hplcText}</td><td>{yieldData.assayYieldPercent == null ? '—' : n(yieldData.assayYieldPercent)}</td></tr></tbody></table>
     {yieldData.yieldPercent > 100 && <p>Cảnh báo: hiệu suất vượt 100%; kiểm tra độ khô, cân và tỷ lượng.</p>}
-    </>}
+    </>;
+    })()}
     {included('purity') && <><h3>Các chất thu được / TLC sau cột</h3><ProductReportCards experiment={exp} /></>}
     <>
       {included('sessions') && <>

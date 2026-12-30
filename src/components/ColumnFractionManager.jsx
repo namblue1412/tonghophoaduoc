@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { useExperiment } from '../context/ExperimentContext';
 import { parseDecimal } from './StoichiometryTable';
-import { theoreticalMass } from '../domain/chemistry.js';
+import { theoreticalMass, validateHplcAreaValue } from '../domain/chemistry.js';
 import { downloadTlcZip } from '../services/downloads.js';
 import {
   sortFractionTlcNewestFirst,
@@ -152,16 +152,17 @@ export const ColumnFractionManager = ({
     fractionTlcPlates = [],
     eppendorfYield = {
       tubes: [
-        { id: 'tube-1', label: 'Ống 1', tag: 'spc', tareMass: '0', grossMass: '0', productMass: 0 }
+        { id: 'tube-1', label: 'Ống 1', tag: 'spc', tareMass: '', grossMass: '', productMass: 0 }
       ],
-      tubeTareMass: '0',
-      tubeGrossMass: '0',
+      tubeTareMass: '',
+      tubeGrossMass: '',
       productMass: 0,
       byproductMass: 0,
-      targetMW: '0',
+      targetMW: '',
       theoreticalYield: 0,
       yieldPercent: 0,
-      purityHplc: '0',
+      purityHplc: '',
+      hplcConfirmed: false,
       meltingPoint: '',
       productAppearance: '',
       fractionTlcImages: []
@@ -2794,16 +2795,48 @@ export const ColumnFractionManager = ({
                   <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
                     <div>
                       <label className="text-[11px] font-semibold text-slate-600 block mb-0.5">
-                        Độ tinh khiết HPLC / NMR (%):
+                        Độ tinh khiết HPLC (area%):
                       </label>
-                      <DecimalInput
-                        type="text"
-                        inputMode="decimal"
-                        value={eppendorfYield.purityHplc ?? ''}
-                        onChange={(e) => handleEppendorfParamChange('purityHplc', e.target.value.replace(/[^0-9.,]/g, ''))}
-                        placeholder="98.5%"
-                        className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1 text-xs font-mono font-bold text-indigo-700 focus:outline-none min-h-[36px]"
-                      />
+                      {(() => {
+                        const hplcCheck = validateHplcAreaValue(eppendorfYield.purityHplc, {
+                          isConfirmed: Boolean(eppendorfYield.hplcConfirmed)
+                        });
+                        const displayedHplc =
+                          hplcCheck.state === 'unconfirmed_zero'
+                            ? ''
+                            : eppendorfYield.purityHplc ?? '';
+                        return (
+                          <>
+                            <DecimalInput
+                              type="text"
+                              inputMode="decimal"
+                              value={displayedHplc}
+                              onChange={(e) => {
+                                const rawVal = e.target.value;
+                                onChange({
+                                  ...columnData,
+                                  eppendorfYield: {
+                                    ...eppendorfYield,
+                                    purityHplc: rawVal,
+                                    hplcConfirmed: rawVal.trim() !== ''
+                                  }
+                                });
+                              }}
+                              placeholder="0 – 100 (VD: 98,50)"
+                              className={`w-full bg-slate-50 border rounded-xl px-2.5 py-1 text-xs font-mono font-bold focus:outline-none min-h-[36px] ${
+                                hplcCheck.error
+                                  ? 'border-rose-400 text-rose-800'
+                                  : 'border-slate-300 text-indigo-700'
+                              }`}
+                            />
+                            {hplcCheck.error && (
+                              <p role="alert" className="text-[11px] text-rose-700 font-semibold mt-1">
+                                {hplcCheck.error}
+                              </p>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
 
                     <div>
