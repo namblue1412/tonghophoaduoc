@@ -28,6 +28,7 @@ function AppContent() {
 
   const { currentUser, loading, isAuthModalOpen, setIsAuthModalOpen } = useAuth();
 
+  const [dashboardLabel, setDashboardLabel] = useState("Trang chủ");
   const [dashboardTarget, setDashboardTarget] = useState(null);
   const openDashboard = tab => {
     setComparison(null);
@@ -156,7 +157,8 @@ function AppContent() {
         onSelectExperiment={handleSelectExperiment}
         onGoToDashboard={() => openDashboard('projects')}
         onOpenGroups={() => openDashboard('groups')}
-        currentView={currentView}
+        currentView={activeExperiment ? currentView : 'dashboard'}
+        dashboardLabel={dashboardLabel}
       />
 
       {/* Main Content Area */}
@@ -180,7 +182,7 @@ function AppContent() {
         </div>}
         <ErrorBoundary onReset={() => setCurrentView('dashboard')}>
           {currentView === 'dashboard' || !activeExperiment ? (
-            <Dashboard key={currentUser?.uid} comparison={comparison} dashboardTarget={dashboardTarget}
+            <Dashboard key={currentUser?.uid} comparison={comparison} dashboardTarget={dashboardTarget} onLabel={setDashboardLabel}
               onSelectExperiment={handleSelectExperiment}
               onOpenNewModal={handleOpenNewModal}
             />
@@ -385,7 +387,11 @@ function AppContent() {
 
       {/* CONTROLLED PROTOCOL TEMPLATE & A/B/C SERIES BUILDER MODAL */}
       <ReactionMatrixModal onRunsCreated={runs => runs?.length && handleSelectExperiment(runs[0].id)} onOpenCompareForIds={showComparison} />
-      <ProjectOrganizerModal onTemporaryCompare={showComparison} />
+      <ProjectOrganizerModal onGrouped={ids => {
+        setComparison(null);
+        setDashboardTarget({tab:'groups', ids});
+        setCurrentView('dashboard');
+      }} onTemporaryCompare={showComparison} />
       <SharedTlcModal />
       <ChemicalLibraryModal key={currentUser?.uid} />
       <ScaleExperimentModal onCreated={run => run && handleSelectExperiment(run.id)} />

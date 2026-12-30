@@ -15,7 +15,7 @@ import {
   previewGroupingOperation
 } from '../domain/projectGrouping.js';
 
-export function ProjectOrganizerModal({ onTemporaryCompare }) {
+export function ProjectOrganizerModal({ onTemporaryCompare, onGrouped }) {
   const {
     experiments,
     organizerModalConfig,
@@ -52,7 +52,7 @@ export function ProjectOrganizerModal({ onTemporaryCompare }) {
     setSelectedIds(initialIds);
     setMode(organizerModalConfig.mode || 'assign');
     setTopicName('');
-    setProjectChoice('__new__');
+    setProjectChoice('__keep__');
     setNewProjectName('');
     setSeriesChoice('__new__');
     setNewSeriesName('');
@@ -87,10 +87,10 @@ export function ProjectOrganizerModal({ onTemporaryCompare }) {
       projectId: resolvedProject?.projectId || '',
       projectName: resolvedProject ? resolvedProject.projectName : newProjectName.trim(),
       updateSeries: seriesChoice !== '__keep__',
-      seriesId: resolvedSeries?.seriesId || '',
+      seriesId: resolvedSeries?.seriesId || (seriesChoice === '__new__' && newSeriesName.trim() ? 'SER-' + operationId : ''),
       seriesName: resolvedSeries ? resolvedSeries.seriesName : newSeriesName.trim()
     };
-  }, [topicName, projectChoice, newProjectName, seriesChoice, newSeriesName, catalog]);
+  }, [topicName, projectChoice, newProjectName, seriesChoice, newSeriesName, catalog, operationId]);
 
   const preview = useMemo(
     () =>
@@ -120,6 +120,11 @@ export function ProjectOrganizerModal({ onTemporaryCompare }) {
 
   const handleCommit = async () => {
     if (!preview.canCommit) return;
+    if (mode === 'assign' && seriesChoice === '__new__' && !newSeriesName.trim() &&
+        !destination.projectName && !destination.topicName) {
+      setResultFeedback({error:true,message:'Nhập tên loạt khảo sát hoặc chọn loạt đã có.'});
+      return;
+    }
     if (preview.emptiedSourceProjects.length > 0 && !confirmEmptySourceProjects) {
       setResultFeedback({
         error: true,
@@ -131,6 +136,12 @@ export function ProjectOrganizerModal({ onTemporaryCompare }) {
     setResultFeedback(null);
     try {
       const report = await commitGroupingOperation(preview);
+      if (!report.failed.length && !report.conflicts.length && !report.pending.length &&
+          report.saved.length && !mode.startsWith('remove_')) {
+        closeProjectOrganizerModal();
+        onGrouped(preview.rows.map(row => row.id));
+        return;
+      }
       setResultFeedback({
         error: report.failed.length > 0 || report.conflicts.length > 0,
         message: [
@@ -396,6 +407,9 @@ export function ProjectOrganizerModal({ onTemporaryCompare }) {
                       ))}
                     </select>
                   </label>
+                  {mode === 'assign' && seriesChoice === '__new__' && (
+                    <p className="text-xs text-teal-800">Nhập tên loạt để xem các mẻ cũ trong cùng một ma trận khảo sát.</p>
+                  )}
                   {(seriesChoice === '__new__' || mode === 'split_series') && (
                     <input
                       type="text"

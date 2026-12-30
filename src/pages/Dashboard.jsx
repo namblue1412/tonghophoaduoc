@@ -1,3 +1,4 @@
+import { buildRunComparisonMatrix } from '../domain/runComparison.js';
 import { LiveReactionTimerText } from '../components/LiveClockBadge';
 import { SynthesisSchemePanel } from '../components/SynthesisSchemePanel';
 import { BatchActions, AdvancedFilters } from '../components/BatchActions';
@@ -37,7 +38,7 @@ import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
 import { SampleRegistryPanel } from '../components/SampleRegistryPanel.jsx';
 import { RunComparisonPanel } from '../components/RunComparisonPanel.jsx';
 
-export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison, dashboardTarget }) => {
+export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison, dashboardTarget, onLabel }) => {
   const {
     experiments,
     dataLoadState,
@@ -68,6 +69,10 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison, dash
     if (dashboardTarget.tab === 'projects') setStatusFilter('all');
     else document.getElementById('tab-dashboard-groups')?.scrollIntoView({block:'center'});
   }, [dashboardTarget]);
+  useEffect(() => {
+    const labels = {projects:'Trang chủ', groups:'Nhóm đã gom', samples:'Sổ mẫu', compare:'So sánh', scheme:'Sơ đồ & Đề tài'};
+    onLabel?.(labels[dashboardTab]);
+  }, [dashboardTab, onLabel]);
   const [compareSeriesId, setCompareSeriesId] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -381,7 +386,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison, dash
       </div>
 
       {dashboardTab === 'groups' && (
-        <ResearchGroups experiments={experiments} loadState={dataLoadState} open={onSelectExperiment} compare={compare} />
+        <ResearchGroups target={dashboardTarget} experiments={experiments} loadState={dataLoadState} open={onSelectExperiment} compare={compare} />
       )}
       {dashboardTab === 'samples' && (
         <div role="tabpanel" id="panel-dashboard-samples" aria-labelledby="tab-dashboard-samples">
@@ -991,40 +996,98 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison, dash
 };
 
 
-function ResearchGroups({ experiments, loadState, open, compare }) {
+function ResearchGroups({ experiments, loadState, open, compare, target }) {
+  const {openProjectOrganizerModal} = useExperiment();
   const groups = new Map();
   for (const exp of sortExperimentsStable(experiments)) {
-    if (!exp.seriesId && !exp.projectName && !exp.projectId) continue;
-    const key = exp.seriesId ? 'series-' + exp.seriesId : 'project-' + (exp.projectId || exp.projectName);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(exp);
+    for (const [field, label] of [['series','Loạt khảo sát'], ['project','Dự án'], ['topic','Đề tài']]) {
+      const name = exp[field + 'Name'];
+      const id = exp[field + 'Id'];
+      if (!id && !name) continue;
+      const key = field + '/' + (id || name);
+      if (!groups.has(key)) groups.set(key, {key, label, name:name || id, items:[]});
+      groups.get(key).items.push(exp);
+    }
   }
-  if (!groups.size) {
-    const message = loadState === 'ready'
-      ? 'Chọn các phản ứng ở Dự án & Trực bàn rồi bấm Gom dự án / loạt.'
-      : loadState === 'error' ? 'Chưa tải được nhóm. Hãy thử đồng bộ lại.' : 'Đang tải nhóm…';
-    return <p role="status" className="p-4">{message}</p>;
-  }
-  return <div role="tabpanel" id="panel-dashboard-groups" className="grid gap-4">
-    {[...groups].map(([key, items]) => {
-      const first = items[0];
-      const projects = [...new Set(items.map(e => e.projectName).filter(Boolean))];
-      return <section key={key} className="bg-white border rounded-2xl p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-          <div>
-            <p className="text-xs text-slate-500">{[...projects, items.length + ' mẻ'].join(' · ')}</p>
-            <h3 className="font-bold text-slate-900">{first.seriesName || (first.seriesId ? 'Loạt chưa đặt tên' : 'Chưa chia loạt')}</h3>
-          </div>
-          <button className="min-h-[44px] rounded-xl bg-teal-700 text-white px-4 text-sm"
-            onClick={() => compare(items.map(e => e.id))}>So sánh nhóm</button>
-        </div>
-        {items.map(e => <button key={e.id} onClick={() => open(e.id)}
-          className="w-full flex items-center gap-3 border-t min-h-[48px] py-2 text-left text-sm hover:bg-teal-50">
-          <strong className="font-mono text-teal-800">{e.code}</strong>
-          <span>{e.conditionLabel || e.title}</span>
-          {e.archived && <span className="ml-auto text-slate-500">Đã lưu trữ</span>}
-        </button>)}
-      </section>;
-    })}
+  const entries = [...groups.values()];
+  const recent = target?.ids?.length && entries.find(group =>
+    target.ids.every(id => group.items.some(exp => exp.id === id)));
+  useEffect(() => {
+    if (recent) document.getElementById('recent-group')?.scrollIntoView({block:'start'});
+  }, [target, recent?.key]);
+  return <div role="tabpanel" id="panel-dashboard-groups" className="grid min-w-0 gap-4">
+    <button className="justify-self-start min-h-[44px] bg-teal-700 text-white rounded-xl px-4"
+      onClick={()=>openProjectOrganizerModal({selectedIds:[]})}>Gom phản ứng đã làm</button>
+    {!entries.length && <p>{loadState==='ready' ? 'Chọn các mẻ đã làm và nhập tên loạt khảo sát.' :
+      loadState==='error' ? 'Chưa tải được nhóm. Hãy thử đồng bộ lại.' : 'Đang tải nhóm…'}</p>}
+    {entries.map(group => <GroupMatrix key={group.key} group={group} recent={recent===group} open={open} compare={compare}/>)}
   </div>;
+}
+
+function recordedConditions(items) {
+  const rows = new Map();
+  for (const exp of items) {
+    for (const reagent of exp.stoichiometry || []) {
+      const name = reagent.name?.trim();
+      if (!name) continue;
+      const amounts = [];
+      if (Number(reagent.eq) > 0) amounts.push(formatDecimal(reagent.eq) + ' Eq');
+      if (reagent.actualMass) amounts.push(formatDecimal(reagent.actualMass) + ' ' + (exp.units?.mass || 'g'));
+      if (reagent.actualVolume) amounts.push(formatDecimal(reagent.actualVolume) + ' mL');
+      const concentration = reagent.concentration ?? reagent.concentrationPercent;
+      if (concentration) amounts.push(formatDecimal(concentration) + ' ' + ({CM:'M',N:'N'}[reagent.concUnit] || '%'));
+      if (!amounts.length) continue;
+      if (!rows.has(name)) rows.set(name, new Map());
+      const cells = rows.get(name);
+      cells.set(exp.id, [...(cells.get(exp.id) || []), amounts.join(' · ')]);
+    }
+  }
+  return [...rows].map(([name, cells]) => ({
+    key:'chemical-' + name,
+    label:name,
+    getValue:column=>cells.get(column.id)?.join(' / '),
+    isDifferent:new Set(items.map(exp=>cells.get(exp.id)?.join(' / '))).size>1
+  }));
+}
+
+function GroupMatrix({group, recent, open, compare}) {
+  const [expanded, setExpanded] = useState(false);
+  useEffect(()=>{if (recent) setExpanded(true);},[recent]);
+  const matrix = expanded ? buildRunComparisonMatrix(group.items) : null;
+  return <section id={recent?'recent-group':undefined} className="min-w-0 scroll-mt-24 bg-white border rounded-2xl p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <p className="text-xs text-slate-500">{group.label} · {group.items.length} mẻ</p>
+        <h3 className="font-bold text-slate-900">{group.name}</h3>
+      </div>
+      <div className="flex flex-wrap gap-2 text-sm">
+        <button aria-expanded={expanded} className="min-h-[44px] rounded-xl bg-teal-700 text-white px-3"
+          onClick={()=>setExpanded(!expanded)}>{expanded?'Thu gọn ma trận':'Xem ma trận'}</button>
+        <button className="min-h-[44px] rounded-xl bg-teal-50 text-teal-900 px-3"
+          onClick={()=>compare(group.items.map(e=>e.id))}>So sánh nhóm</button>
+      </div>
+    </div>
+    <div className="flex flex-wrap gap-2 my-2">
+      {group.items.map(e=><button key={e.id} onClick={()=>open(e.id)}
+        className="text-sm min-h-[44px] text-teal-800 border rounded-lg px-3">
+        <strong>{e.code}</strong> {e.conditionLabel} {e.archived && '· Đã lưu trữ'}
+      </button>)}
+    </div>
+    {matrix && <div className="overflow-x-auto">
+      <table className="w-full text-sm text-left border-collapse">
+        <thead><tr className="bg-slate-100">
+          <th className="sticky left-0 bg-slate-100 p-2">Thông số</th>
+          {matrix.columns.map(c=><th key={c.id} className="min-w-[130px] p-2">{c.code}</th>)}
+        </tr></thead>
+        <tbody>{[...recordedConditions(group.items), ...matrix.rows].map(row=>{
+          const values=matrix.columns.map(c=>row.getValue(c));
+          if (values.every(v=>v==null || v==='')) return null;
+          return <tr key={row.key} className={row.isDifferent?'bg-teal-50 border-b':'border-b'}>
+            <th className="sticky left-0 bg-white min-w-[115px] p-2">{row.label}</th>
+            {values.map((v,i)=><td key={matrix.columns[i].id} className="p-2">{v ?? '—'}</td>)}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>}
+  </section>;
 }

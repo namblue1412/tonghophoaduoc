@@ -32,7 +32,7 @@ export const Navbar = ({
   onSelectExperiment,
   onGoToDashboard,
   onOpenGroups,
-  currentView
+  currentView, dashboardLabel
 }) => {
   const {
     experiments,
@@ -240,12 +240,12 @@ export const Navbar = ({
                 onClick={() => setShowDropdown(open => !open)}
                 className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors focus:ring-2 focus:ring-teal-400 min-h-[44px] cursor-pointer min-w-0"
                 title={
-                  activeExperiment
+                  currentView === 'detail' && activeExperiment
                     ? `${activeExperiment.code}: ${activeExperiment.title}`
-                    : 'Chọn thí nghiệm'
+                    : dashboardLabel
                 }
               >
-                {activeExperiment ? (
+                {currentView === 'detail' && activeExperiment ? (
                   <>
                     <span className="text-teal-300 font-mono tabular-nums font-extrabold text-xs sm:text-sm tracking-wide truncate">
                       {activeExperiment.code}
@@ -257,25 +257,15 @@ export const Navbar = ({
                     )}
                   </>
                 ) : (
-                  <span className="text-slate-400 text-xs whitespace-nowrap">Chưa chọn</span>
+                  <span className="text-teal-300 font-bold truncate">{dashboardLabel}</span>
                 )}
                 <ChevronDown
                   className="w-3.5 h-3.5 text-slate-400 flex-shrink-0"
                 />
               </button>
 
-              {/* Status badge: ALWAYS visible */}
-              {activeExperiment && (
-                <div
-                  className="hidden sm:block flex-shrink-0 cursor-pointer"
-                  onClick={() => {
-                    if (currentView === 'dashboard') {
-                      onSelectExperiment?.(activeExperiment.id);
-                    }
-                  }}
-                >
-                  {getStatusBadge(activeExperiment.status)}
-                </div>
+              {currentView === 'detail' && activeExperiment && (
+                <div className="hidden sm:block flex-shrink-0">{getStatusBadge(activeExperiment.status)}</div>
               )}
 
               {showDropdown && (
@@ -311,7 +301,7 @@ export const Navbar = ({
                             setShowDropdown(false);
                           }}
                           className={`w-full text-left px-3.5 py-2.5 hover:bg-teal-50 cursor-pointer flex items-center justify-between transition-colors ${
-                            exp.id === activeExperimentId ? 'bg-teal-50/70 font-semibold text-slate-900' : ''
+                            currentView === 'detail' && exp.id === activeExperimentId ? 'bg-teal-50/70 font-semibold text-slate-900' : ''
                           }`}
                         >
                           <div className="min-w-0 pr-2">
