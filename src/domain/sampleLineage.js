@@ -357,3 +357,25 @@ export function traceLineageFromAnalyticalRecord(experiments = [], recordIdOrMat
   }
   return null;
 }
+
+/**
+ * Validates the dedicated HPLC area (%) input when the user explicitly opts in
+ * to updating the reaction's HPLC purity field. Free-text `found` descriptions
+ * (e.g. "Rt 5,20 min; area 98,60%") are never scraped with regex.
+ */
+export function prepareHplcAnalyticsSync({ kind = 'HPLC', syncHplcArea = false, hplcArea = '' } = {}) {
+  const shouldSyncHplcArea = kind === 'HPLC' && Boolean(syncHplcArea);
+  const areaText = String(hplcArea ?? '').trim();
+  const area = Number(areaText.replace(',', '.'));
+  if (
+    shouldSyncHplcArea &&
+    (!/^\d+(?:[.,]\d+)?$/.test(areaText) || !Number.isFinite(area) || area < 0 || area > 100)
+  ) {
+    throw new Error('Nhập HPLC area% hợp lệ từ 0 đến 100.');
+  }
+  return {
+    shouldSyncHplcArea,
+    areaText: shouldSyncHplcArea ? areaText : '',
+    areaValue: shouldSyncHplcArea ? area : null
+  };
+}

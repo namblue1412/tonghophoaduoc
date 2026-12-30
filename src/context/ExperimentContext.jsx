@@ -33,7 +33,8 @@ import {
 import {
   collectAllUserSamples,
   createSampleRecord,
-  normalizeSampleCode
+  normalizeSampleCode,
+  prepareHplcAnalyticsSync
 } from '../domain/sampleLineage.js';
 
 const ExperimentContext = createContext();
@@ -67,7 +68,7 @@ export const ExperimentProvider = ({ children }) => {
     if (!pendingSaveIdsRef.current.size) void refreshDemoData();
   };
   const requireSuccess = (result) => {
-    if (!result?.success) throw result?.error || new Error('Không lưu được dữ liệu demo.');
+    if (!result?.success) throw result?.error || new Error('Không lưu được dữ liệu thí nghiệm.');
     if (!result.pending) setLastSaved(new Date());
     return result;
   };
@@ -336,14 +337,21 @@ export const ExperimentProvider = ({ children }) => {
     const nextList = currentBaseList.map((e) => (e.id === id ? merged : e));
     allExperimentsRef.current = nextList;
     setAllExperiments(nextList);
-    if (currentUser?.uid && !nextList.some((item) => item?._summaryOnly)) {
-      writeAccountSummaryCache(currentUser.uid, nextList);
-    }
 
     try {
       const result = requireSuccess(await saveExperimentData(merged, { base: target, patch, user: currentUser }));
+      if (currentUser?.uid && !nextList.some((item) => item?._summaryOnly)) {
+        writeAccountSummaryCache(currentUser.uid, allExperimentsRef.current);
+      }
       return result;
     } catch (err) {
+      // If the save failed outright without persisting a local draft/conflict snapshot, roll back optimistic memory state
+      const afterItem = (allExperimentsRef.current || []).find((e) => e.id === id);
+      if (afterItem && !afterItem.demoPending && !afterItem.demoConflict && afterItem === merged) {
+        const rolledBack = (allExperimentsRef.current || []).map((e) => (e.id === id ? target : e));
+        allExperimentsRef.current = rolledBack;
+        setAllExperiments(rolledBack);
+      }
       console.error('Failed to save experiment:', err);
       setSyncError(err.message);
       return { success: false, error: err };
@@ -860,6 +868,10 @@ export const ExperimentProvider = ({ children }) => {
   const createExperimentSample = async (experimentId, sampleOptions = {}) => {
     let target = allExperimentsRef.current.find((e) => e.id === experimentId);
     if (!target || target.inTrash) throw new Error('Không tìm thấy phản ứng hợp lệ để tạo mẫu.');
+    if (target.demoConflict) {
+      setConflictTargetId(experimentId);
+      throw new Error('Hồ sơ đang có bản nháp chờ đối chiếu xung đột. Hãy xử lý đối chiếu để tránh tạo mẫu trùng.');
+    }
     if (target._summaryOnly) {
       target = (await hydrateFullExperiment(experimentId)) || target;
     }
@@ -875,10 +887,10 @@ export const ExperimentProvider = ({ children }) => {
       allExistingCodes
     });
 
-    await updateExperiment(experimentId, {
+    const saved = requireSuccess(await updateExperiment(experimentId, {
       samples: [newSample, ...asArray(target.samples)]
-    });
-    return newSample;
+    }));
+    return { sample: newSample, pending: Boolean(saved.pending) };
   };
 
   const updateExperimentSample = async (experimentId, sampleId, patchFields = {}) => {
@@ -920,16 +932,27 @@ export const ExperimentProvider = ({ children }) => {
   const attachAnalyticalResultToSample = async (experimentId, sampleId, recordInput = {}) => {
     let target = allExperimentsRef.current.find((e) => e.id === experimentId);
     if (!target || target.inTrash) throw new Error('Không tìm thấy phản ứng gốc của mẫu.');
+    if (target.demoConflict) {
+      setConflictTargetId(experimentId);
+      throw new Error('Hồ sơ đang có bản nháp chờ đối chiếu xung đột. Hãy xử lý đối chiếu để tránh tạo kết quả trùng.');
+    }
     if (target._summaryOnly) {
       target = (await hydrateFullExperiment(experimentId)) || target;
     }
     const matchedSample = asArray(target.samples).find((s) => s.id === sampleId);
     if (!matchedSample) throw new Error('Không tìm thấy mẫu cần gắn kết quả.');
 
+    const kind = recordInput.kind || 'HPLC';
+    const { shouldSyncHplcArea, areaText } = prepareHplcAnalyticsSync({
+      kind,
+      syncHplcArea: Boolean(recordInput.syncHplcPurity),
+      hplcArea: recordInput.hplcAreaPercent ?? ''
+    });
+
     const nowIso = new Date().toISOString();
     const newRecord = {
       id: crypto.randomUUID(),
-      kind: recordInput.kind || 'HPLC',
+      kind,
       sampleId: matchedSample.sampleCode,
       sampleRefId: matchedSample.id,
       method: String(recordInput.method || '').trim() || 'Chuẩn nội bộ',
@@ -953,18 +976,18 @@ export const ExperimentProvider = ({ children }) => {
       }
     };
 
-    if (recordInput.syncHplcPurity && String(recordInput.hplcAreaPercent || '').trim() !== '') {
+    if (shouldSyncHplcArea) {
       patch.columnAndYield = {
         ...target.columnAndYield,
         eppendorfYield: {
           ...target.columnAndYield?.eppendorfYield,
-          purityHplc: String(recordInput.hplcAreaPercent).trim()
+          purityHplc: areaText
         }
       };
     }
 
-    await updateExperiment(experimentId, patch);
-    return newRecord;
+    const saved = requireSuccess(await updateExperiment(experimentId, patch));
+    return { record: newRecord, pending: Boolean(saved.pending) };
   };
 
   // Export all user's data to JSON

@@ -29,6 +29,7 @@ import {
   buildSampleQrPayload,
   findSamplesByQuery,
   parseSampleLookupQuery,
+  prepareHplcAnalyticsSync,
   resolveSampleFullLineage,
   traceLineageFromAnalyticalRecord
 } from '../domain/sampleLineage.js';
@@ -84,6 +85,7 @@ export function SampleRegistryPanel({
     updateExperimentSample,
     deleteExperimentSample,
     attachAnalyticalResultToSample,
+    openConflictDialog,
     uploadImage
   } = useExperiment();
 
@@ -121,7 +123,10 @@ export function SampleRegistryPanel({
   const [anaMethod, setAnaMethod] = useState('');
   const [anaFound, setAnaFound] = useState('');
   const [anaNotes, setAnaNotes] = useState('');
-  const [syncHplcArea, setSyncHplcArea] = useState(true);
+  const [syncHplcArea, setSyncHplcArea] = useState(false);
+  const [hplcArea, setHplcArea] = useState('');
+  const [analyticsFeedback, setAnalyticsFeedback] = useState(null);
+  const [sampleSaveNotice, setSampleSaveNotice] = useState(null);
 
   // Quick Sample TLC Attachment Form inside Sample Inspector
   const [tlcEluent, setTlcEluent] = useState('');
@@ -179,6 +184,9 @@ export function SampleRegistryPanel({
   }, [selectedSampleKey, scopedExperiments, experiments]);
 
   useEffect(() => {
+    setAnalyticsFeedback(null);
+    setHplcArea('');
+    setSyncHplcArea(false);
     if (!activeInspectedEntry) return;
     const existingTlc = activeInspectedEntry.sample.attachedTlc;
     setTlcEluent(existingTlc?.eluent || activeInspectedEntry.experiment?.columnAndYield?.columnParams?.eluentGradient || 'Hexan : EtOAc (3 : 1)');
@@ -197,6 +205,15 @@ export function SampleRegistryPanel({
       if (typeof window === 'undefined' || !('BarcodeDetector' in window)) {
         setScannerError('Trình duyệt này không hỗ trợ quét QR trực tiếp qua luồng video. Bạn có thể chụp ảnh nhãn QR bên dưới hoặc nhập mã chữ in trên nhãn.');
         return;
+      }
+      if (typeof window.BarcodeDetector.getSupportedFormats === 'function') {
+        try {
+          const formats = await window.BarcodeDetector.getSupportedFormats();
+          if (Array.isArray(formats) && !formats.includes('qr_code')) {
+            setScannerError('Bộ đọc mã của trình duyệt chưa hỗ trợ định dạng QR. Hãy nhập trực tiếp mã chữ in đậm trên nhãn.');
+            return;
+          }
+        } catch {}
       }
       if (!navigator.mediaDevices?.getUserMedia) {
         setScannerError('Không mở được camera trên thiết bị này. Hãy nhập mã chữ in trên nhãn.');
@@ -325,7 +342,7 @@ export function SampleRegistryPanel({
     setBusy(true);
     setFormError('');
     try {
-      const created = await createExperimentSample(formExperiment.id, {
+      const { sample: created, pending } = await createExperimentSample(formExperiment.id, {
         originType,
         customCode,
         label: sampleLabel,
@@ -341,6 +358,13 @@ export function SampleRegistryPanel({
         eppendorfTubeId: originType === 'purified' ? selectedEppTubeId : null
       });
       setCreateModalOpen(false);
+      setSampleSaveNotice({
+        sampleId: created.id,
+        pending,
+        message: pending
+          ? 'Đã lưu mẫu trên máy · Chờ đồng bộ. Nhãn đã có mã để in tạm và sẽ đồng bộ khi có mạng.'
+          : 'Đã lưu mẫu.'
+      });
       setSelectedSampleKey({ expId: formExperiment.id, sampleId: created.id });
     } catch (err) {
       setFormError(err.message || 'Không tạo được mã mẫu.');
@@ -352,11 +376,18 @@ export function SampleRegistryPanel({
   const handleAttachAnalyticsSubmit = async (e) => {
     e.preventDefault();
     if (!activeInspectedEntry) return;
-    if (!anaFound.trim() && !anaMethod.trim()) return;
     setBusy(true);
+    setAnalyticsFeedback(null);
     try {
-      const numMatch = anaKind === 'HPLC' ? anaFound.match(/\d+(?:[.,]\d+)?/) : null;
-      await attachAnalyticalResultToSample(
+      const { shouldSyncHplcArea, areaText } = prepareHplcAnalyticsSync({
+        kind: anaKind,
+        syncHplcArea,
+        hplcArea
+      });
+      if (!anaFound.trim() && !anaMethod.trim() && !shouldSyncHplcArea) {
+        throw new Error('Nhập kết quả đo hoặc phương pháp trước khi lưu.');
+      }
+      const { pending } = await attachAnalyticalResultToSample(
         activeInspectedEntry.experiment.id,
         activeInspectedEntry.sample.id,
         {
@@ -364,12 +395,25 @@ export function SampleRegistryPanel({
           method: anaMethod.trim() || (anaKind === 'HPLC' ? 'RP-HPLC 254 nm' : 'Chuẩn phòng phân tích'),
           found: anaFound.trim(),
           notes: anaNotes.trim(),
-          syncHplcPurity: anaKind === 'HPLC' && syncHplcArea && Boolean(numMatch),
-          hplcAreaPercent: numMatch ? numMatch[0] : ''
+          syncHplcPurity: shouldSyncHplcArea,
+          hplcAreaPercent: shouldSyncHplcArea ? areaText : ''
         }
       );
       setAnaFound('');
       setAnaNotes('');
+      setHplcArea('');
+      setSyncHplcArea(false);
+      setAnalyticsFeedback({
+        pending,
+        message: pending
+          ? 'Đã lưu kết quả trên máy · Chờ đồng bộ.'
+          : 'Đã lưu kết quả.'
+      });
+    } catch (error) {
+      setAnalyticsFeedback({
+        error: true,
+        message: error?.message || 'Không lưu được kết quả phân tích.'
+      });
     } finally {
       setBusy(false);
     }
@@ -992,6 +1036,41 @@ export function SampleRegistryPanel({
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+              {activeInspectedEntry.experiment?.demoConflict ? (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold"
+                >
+                  <span>
+                    Hồ sơ <strong>{activeInspectedEntry.experiment.code}</strong> đang có bản nháp xung đột đồng bộ. Hãy đối chiếu với bản đám mây trước khi lưu tiếp.
+                  </span>
+                  {openConflictDialog && (
+                    <button
+                      type="button"
+                      onClick={() => openConflictDialog(activeInspectedEntry.experiment.id)}
+                      className="bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold px-3 py-1.5 rounded-xl min-h-[38px] cursor-pointer"
+                    >
+                      Đối chiếu xung đột
+                    </button>
+                  )}
+                </div>
+              ) : activeInspectedEntry.experiment?.demoPending ||
+                (sampleSaveNotice?.sampleId === activeInspectedEntry.sample.id && sampleSaveNotice.pending) ? (
+                <div
+                  role="status"
+                  className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl px-4 py-3 text-xs font-semibold"
+                >
+                  Đã lưu mẫu trên máy · Chờ đồng bộ đám mây (nhãn đã có mã mẫu để in và tra cứu trên thiết bị này).
+                </div>
+              ) : sampleSaveNotice?.sampleId === activeInspectedEntry.sample.id ? (
+                <div
+                  role="status"
+                  className="bg-emerald-50 border border-emerald-300 text-emerald-950 rounded-2xl px-4 py-3 text-xs font-semibold"
+                >
+                  {sampleSaveNotice.message}
+                </div>
+              ) : null}
+
               {/* 1. END-TO-END LINEAGE TREE (Phản ứng -> Phân đoạn -> Mẫu gộp -> Ống cân -> Phổ) */}
               <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 space-y-3 text-teal-950">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1255,26 +1334,62 @@ export function SampleRegistryPanel({
                     type="text"
                     value={anaFound}
                     onChange={(e) => setAnaFound(e.target.value)}
-                    placeholder={anaKind === 'HPLC' ? 'Kết quả (VD: 98,6% area, tR 6,2p)' : 'Kết quả đo được...'}
+                    placeholder={anaKind === 'HPLC' ? 'Mô tả tự do (VD: Rt 5,20 min; area 98,60%)' : 'Kết quả đo được...'}
                     className="sm:col-span-4 bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-semibold min-h-[42px]"
                   />
                   <button
                     type="submit"
-                    disabled={busy || (!anaFound.trim() && !anaMethod.trim())}
+                    disabled={busy || (!anaFound.trim() && !anaMethod.trim() && !(anaKind === 'HPLC' && syncHplcArea))}
                     className="sm:col-span-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl px-3 py-2 min-h-[42px] cursor-pointer"
                   >
                     + Gắn phổ
                   </button>
                   {anaKind === 'HPLC' && (
-                    <label className="sm:col-span-12 flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={syncHplcArea}
-                        onChange={(e) => setSyncHplcArea(e.target.checked)}
-                        className="w-4 h-4 accent-indigo-600"
-                      />
-                      <span>Đồng thời điền giá trị HPLC area% vào mục độ tinh khiết HPLC của phản ứng (giữ tách riêng khỏi Assay %)</span>
-                    </label>
+                    <div className="sm:col-span-12 space-y-2 pt-1">
+                      <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={syncHplcArea}
+                          onChange={(e) => setSyncHplcArea(e.target.checked)}
+                          className="w-4 h-4 accent-indigo-600"
+                        />
+                        <span>Đồng thời cập nhật HPLC area% vào mục độ tinh khiết HPLC của phản ứng (tách riêng khỏi Assay %)</span>
+                      </label>
+                      {syncHplcArea && (
+                        <label className="flex flex-wrap items-center gap-2.5 text-xs font-bold text-indigo-950 bg-indigo-50 border border-indigo-200 rounded-xl p-2.5">
+                          <span>HPLC area (%):</span>
+                          <DecimalInput
+                            value={hplcArea}
+                            onChange={(e) => setHplcArea(e.target.value)}
+                            placeholder="0 – 100 (VD: 98,60)"
+                            className="w-44 bg-white border border-indigo-300 rounded-lg px-2.5 py-1.5 font-mono tabular-nums text-xs font-bold text-slate-900 min-h-[38px]"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {analyticsFeedback && (
+                    <div
+                      role={analyticsFeedback.error ? 'alert' : 'status'}
+                      className={`sm:col-span-12 rounded-xl px-3 py-2.5 text-xs font-semibold border flex flex-wrap items-center justify-between gap-2 ${
+                        analyticsFeedback.error
+                          ? 'bg-rose-50 border-rose-300 text-rose-900'
+                          : analyticsFeedback.pending
+                          ? 'bg-amber-50 border-amber-300 text-amber-950'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                      }`}
+                    >
+                      <span>{analyticsFeedback.message}</span>
+                      {analyticsFeedback.error && activeInspectedEntry.experiment?.demoConflict && openConflictDialog && (
+                        <button
+                          type="button"
+                          onClick={() => openConflictDialog(activeInspectedEntry.experiment.id)}
+                          className="bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold px-2.5 py-1 rounded-lg min-h-[34px] cursor-pointer"
+                        >
+                          Đối chiếu xung đột
+                        </button>
+                      )}
+                    </div>
                   )}
                 </form>
               </div>

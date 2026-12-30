@@ -132,6 +132,7 @@ export const ExperimentDetail = ({
 
   const [saveToast, setSaveToast] = useState(false);
   const [sampleCreatedToast, setSampleCreatedToast] = useState(null);
+  const [sampleCreateError, setSampleCreateError] = useState('');
   const [activeNav, setActiveNav] = useState('stoichiometry');
   const [tlcAutoOpenToken, setTlcAutoOpenToken] = useState(null);
   // viewMode: 'all' (full scroll) | 'focus' (single step focus - great for iPad & iPhone)
@@ -421,11 +422,15 @@ export const ExperimentDetail = ({
 
   const handleQuickCreateSample = async (opts = {}) => {
     if (!activeExperiment?.id || !createExperimentSample) return;
-    const sample = await createExperimentSample(activeExperiment.id, opts);
-    if (sample) {
+    setSampleCreateError('');
+    setSampleCreatedToast(null);
+    try {
+      const { sample, pending } = await createExperimentSample(activeExperiment.id, opts);
       setPersistedCollapseValue(activeExperiment.id, 'samples', true);
-      setSampleCreatedToast(sample);
+      setSampleCreatedToast({ ...sample, pending });
       setTimeout(() => setSampleCreatedToast(null), 5000);
+    } catch (error) {
+      setSampleCreateError(error?.message || 'Không lưu được mẫu.');
     }
   };
 
@@ -597,15 +602,53 @@ export const ExperimentDetail = ({
         </div>
       </div>
 
+      {sampleCreateError && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold no-print shadow-xs"
+        >
+          <span>{sampleCreateError}</span>
+          <div className="flex items-center gap-2">
+            {activeExperiment.demoConflict && (
+              <button
+                type="button"
+                onClick={() => openConflictDialog(activeExperiment.id)}
+                className="bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold px-3 py-1.5 rounded-xl min-h-[38px] cursor-pointer"
+              >
+                Đối chiếu xung đột
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSampleCreateError('')}
+              className="bg-rose-100 hover:bg-rose-200 text-rose-950 text-xs font-bold px-3 py-1.5 rounded-xl min-h-[38px] cursor-pointer"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
+
       {sampleCreatedToast && (
         <div
           role="status"
-          className="bg-emerald-50 border border-emerald-300 text-emerald-950 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold no-print shadow-xs"
+          className={`rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold no-print shadow-xs border ${
+            sampleCreatedToast.pending
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+          }`}
         >
           <div className="flex items-center gap-2">
-            <QrCode className="w-4 h-4 text-emerald-700 flex-shrink-0" />
+            <QrCode
+              className={`w-4 h-4 flex-shrink-0 ${
+                sampleCreatedToast.pending ? 'text-amber-700' : 'text-emerald-700'
+              }`}
+            />
             <span>
-              Đã tạo mã mẫu <strong className="font-mono">{sampleCreatedToast.sampleCode}</strong> ({sampleCreatedToast.label}).
+              {sampleCreatedToast.pending
+                ? 'Đã lưu mẫu trên máy · Chờ đồng bộ'
+                : 'Đã lưu mẫu'}:{' '}
+              <strong className="font-mono">{sampleCreatedToast.sampleCode}</strong> ({sampleCreatedToast.label}).
             </span>
           </div>
           <button
@@ -616,7 +659,11 @@ export const ExperimentDetail = ({
                 document.getElementById('section-samples')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
               }, 40);
             }}
-            className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold px-3 py-1.5 rounded-xl min-h-[38px] cursor-pointer"
+            className={`text-white text-xs font-bold px-3 py-1.5 rounded-xl min-h-[38px] cursor-pointer ${
+              sampleCreatedToast.pending
+                ? 'bg-amber-800 hover:bg-amber-900'
+                : 'bg-emerald-700 hover:bg-emerald-800'
+            }`}
           >
             Xem mẫu & In nhãn QR
           </button>

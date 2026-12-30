@@ -6,9 +6,11 @@ import {
   createSampleRecord,
   findSamplesByQuery,
   parseSampleLookupQuery,
+  prepareHplcAnalyticsSync,
   resolveSampleFullLineage,
   traceLineageFromAnalyticalRecord
 } from '../src/domain/sampleLineage.js';
+import { sortReactionTlcNewestFirst } from '../src/domain/tlcSort.js';
 import {
   buildRunComparisonMatrix,
   exportRunComparisonCsv,
@@ -605,3 +607,371 @@ test('Wave 2 Fast Summary Cache: preserves sample lineage & analytical metadata 
   assert.equal(summary.analytics.records[0].found, '99,1% area');
   assert.deepEqual(summary.analytics.records[0].attachments, []);
 });
+
+test('Priority Fix 1: Comparison matrix & CSV always pick Rf from newest TLC plate regardless of array order and match legacy timestamp-less sorting', () => {
+  const eluent = 'Hexan : EtOAc (3 : 1)';
+  const elKey = `rf:${normalizeEluentKey(eluent)}`;
+
+  const olderPlate = {
+    id: 'tlc-1700000001000',
+    timestamp: '2026-12-30T08:15:00.000Z',
+    minute: 15,
+    eluent,
+    spots: [{ label: 'SPC', rf: 0.2 }]
+  };
+  const newerPlate = {
+    id: 'tlc-1700000099000',
+    timestamp: '2026-12-30T09:45:00.000Z',
+    minute: 90,
+    eluent,
+    spots: [{ label: 'SPC', rf: 0.6 }]
+  };
+
+  // Order 1: newest plate at index 0
+  const expNewestFirst = deriveExperiment({
+    id: 'exp-rf-order-1',
+    code: 'SYN-RF1',
+    title: 'Newest at index 0',
+    tlcTimeline: [newerPlate, olderPlate]
+  });
+
+  // Order 2: reversed array (newest plate at end)
+  const expOldestFirst = deriveExperiment({
+    id: 'exp-rf-order-2',
+    code: 'SYN-RF2',
+    title: 'Newest at index 1',
+    tlcTimeline: [olderPlate, newerPlate]
+  });
+
+  const matrix = buildRunComparisonMatrix([expNewestFirst, expOldestFirst]);
+  const rfRow = matrix.rows.find((r) => r.key === elKey);
+  assert.ok(rfRow, 'Expected Rf row for Hexan : EtOAc (3 : 1)');
+  assert.match(rfRow.getValue(matrix.columns[0]), /0,60000/);
+  assert.doesNotMatch(rfRow.getValue(matrix.columns[0]), /0,20000/);
+  assert.match(rfRow.getValue(matrix.columns[1]), /0,60000/);
+  assert.doesNotMatch(rfRow.getValue(matrix.columns[1]), /0,20000/);
+
+  const csv = exportRunComparisonCsv([expNewestFirst, expOldestFirst]);
+  assert.match(csv, /0,60000/);
+  assert.doesNotMatch(csv, /0,20000/);
+
+  // Legacy plates lacking timestamp: must pick exact same top plate as TLC screen (sortReactionTlcNewestFirst)
+  const legacyEarly = { id: 'legacy-a', minute: 10, eluent, spots: [{ label: 'SPC', rf: 0.2 }] };
+  const legacyLate = { id: 'legacy-b', minute: 120, eluent, spots: [{ label: 'SPC', rf: 0.6 }] };
+
+  for (const timeline of [
+    [legacyLate, legacyEarly],
+    [legacyEarly, legacyLate]
+  ]) {
+    const legacyExp = deriveExperiment({
+      id: 'exp-legacy-rf',
+      code: 'SYN-LEG',
+      tlcTimeline: timeline
+    });
+    const [topOnTlcScreen] = sortReactionTlcNewestFirst(legacyExp.tlcTimeline);
+    assert.equal(topOnTlcScreen.id, 'legacy-b');
+    const legMatrix = buildRunComparisonMatrix([legacyExp]);
+    const legRow = legMatrix.rows.find((r) => r.key === elKey);
+    assert.match(legRow.getValue(legMatrix.columns[0]), /0,60000/);
+  }
+});
+
+test('Priority Fix 2: Rejected save reports failure without phantom data; offline sample & HPLC saves mark pending, survive reopen, and sync once without duplicates', async () => {
+  const user = { uid: 'user-fix2', email: 'lab@medchem.vn', displayName: 'Chem Lab' };
+  const cloudStore = new Map();
+  const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+  const baseExp = deriveExperiment({
+    id: 'exp-fix2',
+    code: 'SYN-20',
+    title: 'Kiểm thử lưu mẫu & phổ ngoại tuyến',
+    creatorId: user.uid,
+    creatorEmail: user.email,
+    revision: 1,
+    samples: [],
+    analytics: { records: [] }
+  });
+  cloudStore.set(baseExp.id, clone(baseExp));
+
+  let rejectServerWrite = false;
+  let isOnline = true;
+
+  const createDriver = () => ({
+    read: async (id) => clone(cloudStore.get(id) || null),
+    readAll: async () => [...cloudStore.values()].map(clone),
+    refresh: async () => [...cloudStore.values()].map(clone),
+    subscribe: (cb) => {
+      cb([...cloudStore.values()].map(clone));
+      return () => {};
+    },
+    transaction: async (id, updater) => {
+      if (rejectServerWrite) {
+        throw new Error('Không có quyền sửa thí nghiệm.');
+      }
+      const current = clone(cloudStore.get(id) || null);
+      const next = updater(current);
+      cloudStore.set(id, clone(next));
+      return clone(next);
+    }
+  });
+
+  // Shared durable draft store (simulates IndexedDB surviving app reload)
+  const durableDraftMap = new Map();
+  const sharedDrafts = {
+    all: async () => [...durableDraftMap.values()].map(clone),
+    put: async (d) => {
+      durableDraftMap.set(d.id, clone(d));
+    },
+    delete: async (id) => {
+      durableDraftMap.delete(id);
+    }
+  };
+
+  // Case A: Rejected save (e.g. draft write or server rejection) returns { success: false }
+  const rejectingDrafts = {
+    all: async () => [],
+    put: async () => {
+      throw new Error('Bộ nhớ trình duyệt bị từ chối ghi.');
+    },
+    delete: async () => {}
+  };
+  const syncRejected = createCloudSync({
+    driver: createDriver(),
+    drafts: rejectingDrafts,
+    getUser: () => user,
+    online: () => true,
+    saveDebounceMs: 0
+  });
+  const candidateSample = createSampleRecord({ experiment: baseExp, originType: 'purified' });
+  const failedRes = await syncRejected.save(
+    { ...baseExp, samples: [candidateSample] },
+    { base: baseExp, patch: { samples: [candidateSample] } }
+  );
+  assert.equal(failedRes.success, false);
+  assert.match(failedRes.error?.message || '', /từ chối ghi/);
+  assert.equal(cloudStore.get(baseExp.id).samples.length, 0);
+
+  // Case A2: Server rejects transaction (e.g. unauthorized / trashed) -> returns { success: false }
+  rejectServerWrite = true;
+  const serverRejectDrafts = {
+    all: async () => [],
+    put: async () => {},
+    delete: async () => {}
+  };
+  const syncServerRejected = createCloudSync({
+    driver: createDriver(),
+    drafts: serverRejectDrafts,
+    getUser: () => user,
+    online: () => true,
+    saveDebounceMs: 0
+  });
+  const serverFailedRes = await syncServerRejected.save(
+    { ...baseExp, samples: [candidateSample] },
+    { base: baseExp, patch: { samples: [candidateSample] } }
+  );
+  assert.equal(serverFailedRes.success, false);
+  assert.match(serverFailedRes.error?.message || '', /Không có quyền sửa/);
+  assert.equal(cloudStore.get(baseExp.id).samples.length, 0);
+  rejectServerWrite = false;
+
+  // Case B: Offline sample creation + offline HPLC attach -> pending: true, survives reopen, syncs strictly once
+  isOnline = false;
+  const syncSession1 = createCloudSync({
+    driver: createDriver(),
+    drafts: sharedDrafts,
+    getUser: () => user,
+    online: () => isOnline,
+    clientId: 'client-offline-1',
+    saveDebounceMs: 0
+  });
+
+  const offlineSample = createSampleRecord({
+    experiment: baseExp,
+    originType: 'purified',
+    label: 'Mẫu SPC ngoại tuyến'
+  });
+  const expWithSample = deriveExperiment({
+    ...baseExp,
+    samples: [offlineSample]
+  });
+  const sampleSave = await syncSession1.save(expWithSample, {
+    base: baseExp,
+    patch: { samples: [offlineSample] }
+  });
+  assert.equal(sampleSave.success, true);
+  assert.equal(Boolean(sampleSave.pending), true, 'Offline sample save must report pending=true');
+
+  const hplcRecord = {
+    id: 'an-offline-1',
+    kind: 'HPLC',
+    sampleId: offlineSample.sampleCode,
+    sampleRefId: offlineSample.id,
+    method: 'RP-HPLC 254 nm',
+    found: 'Rt 5,20 min; area 98,60%',
+    observedAt: '2026-12-30T08:00:00.000Z'
+  };
+  const expWithSampleAndHplc = deriveExperiment({
+    ...expWithSample,
+    samples: expWithSample.samples.map((s) => ({ ...s, analysisStatus: 'analyzed' })),
+    analytics: { records: [hplcRecord] },
+    columnAndYield: {
+      ...expWithSample.columnAndYield,
+      eppendorfYield: {
+        ...expWithSample.columnAndYield?.eppendorfYield,
+        purityHplc: '98,60'
+      }
+    }
+  });
+  const hplcSave = await syncSession1.save(expWithSampleAndHplc, {
+    base: expWithSample,
+    patch: {
+      samples: expWithSampleAndHplc.samples,
+      analytics: expWithSampleAndHplc.analytics,
+      columnAndYield: expWithSampleAndHplc.columnAndYield
+    }
+  });
+  assert.equal(hplcSave.success, true);
+  assert.equal(Boolean(hplcSave.pending), true, 'Offline HPLC save must report pending=true');
+  assert.equal(cloudStore.get(baseExp.id).samples.length, 0, 'Cloud still untouched while offline');
+
+  // Reopen app in a fresh session while STILL offline -> draft must still be readable and traceable!
+  let reopenedView = [];
+  const syncSession2 = createCloudSync({
+    driver: createDriver(),
+    drafts: sharedDrafts,
+    getUser: () => user,
+    online: () => isOnline,
+    clientId: 'client-offline-2',
+    saveDebounceMs: 0
+  });
+  const unsub2 = syncSession2.subscribe((records) => {
+    reopenedView = records;
+  }, user.uid);
+  await syncSession2.notify();
+
+  const offlineLoadedExp = reopenedView.find((e) => e.id === baseExp.id);
+  assert.ok(offlineLoadedExp);
+  assert.equal(offlineLoadedExp.demoPending, true);
+  assert.equal(offlineLoadedExp.samples.length, 1);
+  assert.equal(offlineLoadedExp.analytics.records.length, 1);
+  assert.equal(
+    traceLineageFromAnalyticalRecord(reopenedView, 'an-offline-1')?.sample?.sampleCode,
+    offlineSample.sampleCode
+  );
+
+  // Reconnect network -> flush pending drafts (even calling retry twice must NOT duplicate sample or HPLC!)
+  isOnline = true;
+  await syncSession2.retry();
+  await syncSession2.retry();
+
+  const syncedCloudExp = cloudStore.get(baseExp.id);
+  assert.equal(syncedCloudExp.samples.length, 1, 'Must create strictly 1 sample after sync');
+  assert.equal(syncedCloudExp.analytics.records.length, 1, 'Must create strictly 1 HPLC record after sync');
+  assert.equal(syncedCloudExp.columnAndYield.eppendorfYield.purityHplc, '98,60');
+  assert.equal((await sharedDrafts.all()).length, 0);
+  unsub2();
+});
+
+test('Priority Fix 3: Dedicated HPLC area% input prevents scraping Rt 5,20 min as 5,20% and enforces strict 0–100 validation', () => {
+  // 1. Valid comma or dot area% when syncHplcArea is explicitly enabled
+  const validComma = prepareHplcAnalyticsSync({
+    kind: 'HPLC',
+    syncHplcArea: true,
+    hplcArea: ' 98,60 '
+  });
+  assert.deepEqual(validComma, {
+    shouldSyncHplcArea: true,
+    areaText: '98,60',
+    areaValue: 98.6
+  });
+
+  const validDot = prepareHplcAnalyticsSync({
+    kind: 'HPLC',
+    syncHplcArea: true,
+    hplcArea: '98.60'
+  });
+  assert.equal(validDot.shouldSyncHplcArea, true);
+  assert.equal(validDot.areaValue, 98.6);
+
+  // Boundary values 0 and 100 are valid
+  assert.equal(prepareHplcAnalyticsSync({ kind: 'HPLC', syncHplcArea: true, hplcArea: '0' }).areaValue, 0);
+  assert.equal(prepareHplcAnalyticsSync({ kind: 'HPLC', syncHplcArea: true, hplcArea: '100' }).areaValue, 100);
+
+  // 2. Empty, -1, 101, or letters MUST throw when syncHplcArea is ON
+  for (const badInput of ['', '   ', '-1', '101', '100,01', 'abc', '98,6%']) {
+    assert.throws(
+      () => prepareHplcAnalyticsSync({ kind: 'HPLC', syncHplcArea: true, hplcArea: badInput }),
+      /Nhập HPLC area% hợp lệ từ 0 đến 100\./,
+      `Expected input "${badInput}" to be rejected when syncHplcArea is ON`
+    );
+  }
+
+  // 3. When syncHplcArea is OFF (default), invalid/blank hplcArea is ignored so spectrum description still saves
+  for (const ignoredInput of ['', '-1', '101', 'abc']) {
+    const res = prepareHplcAnalyticsSync({
+      kind: 'HPLC',
+      syncHplcArea: false,
+      hplcArea: ignoredInput
+    });
+    assert.deepEqual(res, {
+      shouldSyncHplcArea: false,
+      areaText: '',
+      areaValue: null
+    });
+  }
+
+  // 4. End-to-end check with free-text "Rt 5,20 min; area 98,60%":
+  //    - Exp 1 (sync ON, area='98,60'): keeps description verbatim and comparison table receives 98,60000 (NEVER 5,20000)
+  //    - Exp 2 (sync OFF): keeps description verbatim and comparison table leaves HPLC area% blank (NEVER scrapes 5,20 from Rt!)
+  const expSynced = deriveExperiment({
+    id: 'exp-hplc-synced',
+    code: 'SYN-HPLC1',
+    columnAndYield: {
+      eppendorfYield: {
+        purityHplc: validComma.areaText
+      }
+    },
+    analytics: {
+      records: [
+        {
+          id: 'rec-1',
+          kind: 'HPLC',
+          sampleId: 'SYNHPLC1-SPC1',
+          method: 'C18 254 nm',
+          found: 'Rt 5,20 min; area 98,60%'
+        }
+      ]
+    }
+  });
+
+  const expUnsynced = deriveExperiment({
+    id: 'exp-hplc-unsynced',
+    code: 'SYN-HPLC2',
+    columnAndYield: {
+      eppendorfYield: {
+        purityHplc: ''
+      }
+    },
+    analytics: {
+      records: [
+        {
+          id: 'rec-2',
+          kind: 'HPLC',
+          sampleId: 'SYNHPLC2-THO1',
+          method: 'C18 254 nm',
+          found: 'Rt 5,20 min; area 98,60%'
+        }
+      ]
+    }
+  });
+
+  const matrix = buildRunComparisonMatrix([expSynced, expUnsynced]);
+  const hplcRow = matrix.rows.find((r) => r.key === 'hplcAreaPercent');
+  const analyticsRow = matrix.rows.find((r) => r.key === 'analyticsSummary');
+
+  assert.equal(hplcRow.getValue(matrix.columns[0]), '98,60000');
+  assert.equal(hplcRow.getValue(matrix.columns[1]), null, 'Must never scrape 5,20 from Rt 5,20 min when sync is OFF');
+  assert.match(analyticsRow.getValue(matrix.columns[0]), /Rt 5,20 min; area 98,60%/);
+  assert.match(analyticsRow.getValue(matrix.columns[1]), /Rt 5,20 min; area 98,60%/);
+});
+

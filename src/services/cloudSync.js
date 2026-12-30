@@ -247,6 +247,7 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
   }
   async function save(experiment, options = {}) {
     let draft;
+    let draftSaved = false;
     try {
       const user = uid();
       if (experiment.creatorId !== user.uid || (options.user && options.user.uid !== user.uid)) throw new Error('Không có quyền ghi thí nghiệm.');
@@ -255,6 +256,7 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
       for (const key of ['revision', 'updatedAt', 'auditTrail', 'creatorId', 'creatorEmail', 'lastMutationId', 'lastClientId', 'clientSwitchCount']) delete patch[key];
       draft = { id: crypto.randomUUID(), experimentId: experiment.id, creatorId: user.uid, experiment: clean(deriveExperiment(experiment)), base, patch, kind: options.kind || 'edit', sequence: Date.now() * 1000 + sequence++ % 1000 };
       await drafts.put(draft);
+      draftSaved = true;
       if (!online()) { await notify(); return { success: true, pending: true, mode: 'firebase-pending', data: draft.experiment }; }
       return await new Promise((resolve) => {
         let queue = queues.get(experiment.id);
@@ -263,10 +265,12 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
         void drain(experiment.id);
       });
     } catch (error) {
-      if (draft && isTransientNetworkError(error)) {
+      if (draft && draftSaved && isTransientNetworkError(error)) {
         await notify(); return { success: true, pending: true, mode: 'firebase-pending', data: draft.experiment };
       }
-      if (draft) await drafts.put({ ...draft, conflict: error.message });
+      if (draft && draftSaved) {
+        try { await drafts.put({ ...draft, conflict: error.message }); } catch {}
+      }
       await notify();
       return { success: false, error };
     }

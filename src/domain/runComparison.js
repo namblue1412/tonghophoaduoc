@@ -1,6 +1,7 @@
 import { asArray, timerTotal } from './experiment.js';
 import { decimal } from './chemistry.js';
 import { formatDecimal } from './display.js';
+import { sortReactionTlcNewestFirst } from './tlcSort.js';
 
 /**
  * Normalizes an eluent string so chemically identical solvent notations match
@@ -63,20 +64,8 @@ function extractMeasuredHplcAreaPercent(exp) {
       (r) => String(r.kind || '').toUpperCase() === 'HPLC'
     );
     const hasProduct = Number(exp?.columnAndYield?.eppendorfYield?.productMass) > 0;
-    if (Number.isFinite(parsed) && (parsed > 0 || hasHplcRecord || (raw === '0' && hasProduct && hasHplcRecord))) {
+    if (Number.isFinite(parsed) && (parsed > 0 || (raw === '0' && hasProduct && hasHplcRecord))) {
       return parsed;
-    }
-  }
-
-  // Fallback: check linked HPLC analytical record if numeric found% was entered
-  const hplcRec = asArray(exp?.analytics?.records).find(
-    (r) => String(r.kind || '').toUpperCase() === 'HPLC' && String(r.found || '').trim() !== ''
-  );
-  if (hplcRec) {
-    const numMatch = String(hplcRec.found).match(/\d+(?:[.,]\d+)?/);
-    if (numMatch) {
-      const val = decimal(numMatch[0], NaN);
-      if (Number.isFinite(val)) return val;
     }
   }
   return null;
@@ -140,10 +129,9 @@ export function extractComparableRfByEluent(exp) {
     }
   }
 
-  // 2. Reaction TLC timeline plates (prioritize product spot or latest plate spots)
-  const timeline = asArray(exp?.tlcTimeline);
-  if (timeline.length > 0) {
-    const latestPlate = timeline[timeline.length - 1];
+  // 2. Reaction TLC timeline plates (use sortReactionTlcNewestFirst so newest plate wins regardless of array storage order)
+  const [latestPlate] = sortReactionTlcNewestFirst(exp?.tlcTimeline);
+  if (latestPlate) {
     for (const spot of asArray(latestPlate.spots)) {
       registerSpot(spot.rf, latestPlate.eluent, `${spot.label || 'Vết'} (${latestPlate.minute ?? 0}p)`);
     }
