@@ -28,6 +28,13 @@ function AppContent() {
 
   const { currentUser, loading, isAuthModalOpen, setIsAuthModalOpen } = useAuth();
 
+  const [dashboardTarget, setDashboardTarget] = useState(null);
+  const openDashboard = tab => {
+    setComparison(null);
+    setDashboardTarget({tab});
+    setCurrentView('dashboard');
+    window.scrollTo(0, 0);
+  };
   const [comparison, setComparison] = useState(null);
   const showComparison = ids => {
     setComparison({ ids });
@@ -147,7 +154,8 @@ function AppContent() {
       <Navbar
         onOpenNewModal={handleOpenNewModal}
         onSelectExperiment={handleSelectExperiment}
-        onGoToDashboard={() => setCurrentView('dashboard')}
+        onGoToDashboard={() => openDashboard('projects')}
+        onOpenGroups={() => openDashboard('groups')}
         currentView={currentView}
       />
 
@@ -172,7 +180,7 @@ function AppContent() {
         </div>}
         <ErrorBoundary onReset={() => setCurrentView('dashboard')}>
           {currentView === 'dashboard' || !activeExperiment ? (
-            <Dashboard key={currentUser?.uid} comparison={comparison}
+            <Dashboard key={currentUser?.uid} comparison={comparison} dashboardTarget={dashboardTarget}
               onSelectExperiment={handleSelectExperiment}
               onOpenNewModal={handleOpenNewModal}
             />

@@ -1,3 +1,4 @@
+import { sortExperimentsStable } from '../domain/labWorkbench.js';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   FlaskConical,
@@ -30,6 +31,7 @@ export const Navbar = ({
   onOpenNewModal,
   onSelectExperiment,
   onGoToDashboard,
+  onOpenGroups,
   currentView
 }) => {
   const {
@@ -61,6 +63,25 @@ export const Navbar = ({
   } = useDevice();
 
   const [showDropdown, setShowDropdown] = useState(false);
+  const selector = useRef(null);
+  useEffect(() => {
+    if (!showDropdown) return;
+    const outside = event => {
+      if (!selector.current?.contains(event.target)) setShowDropdown(false);
+    };
+    const escape = event => {
+      if (event.key === 'Escape') {
+        setShowDropdown(false);
+        selector.current?.querySelector('button')?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [showDropdown]);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showDeviceMenu, setShowDeviceMenu] = useState(false);
@@ -211,16 +232,12 @@ export const Navbar = ({
             )}
 
             {/* Experiment selector: Code + optional title on Mac + Status badge */}
-            <div className="relative flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
+            <div ref={selector} className="relative flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
               <button
                 type="button"
-                onClick={() => {
-                  if (currentView === 'dashboard' && activeExperiment) {
-                    onSelectExperiment?.(activeExperiment.id);
-                  } else {
-                    setShowDropdown(!showDropdown);
-                  }
-                }}
+                aria-expanded={showDropdown}
+                aria-controls="experiment-picker"
+                onClick={() => setShowDropdown(open => !open)}
                 className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors focus:ring-2 focus:ring-teal-400 min-h-[44px] cursor-pointer min-w-0"
                 title={
                   activeExperiment
@@ -244,10 +261,6 @@ export const Navbar = ({
                 )}
                 <ChevronDown
                   className="w-3.5 h-3.5 text-slate-400 flex-shrink-0"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowDropdown(!showDropdown);
-                  }}
                 />
               </button>
 
@@ -266,7 +279,13 @@ export const Navbar = ({
               )}
 
               {showDropdown && (
-                <div className="absolute left-0 top-full mt-2 w-72 sm:w-96 bg-white text-slate-800 rounded-2xl shadow-2xl border border-slate-200 py-2 z-50 animate-in fade-in slide-in-from-top-2">
+                <div id="experiment-picker" className="fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.5rem)] sm:absolute sm:left-0 sm:right-auto sm:top-full mt-2 sm:w-96 max-h-[75dvh] overflow-y-auto bg-white text-slate-800 rounded-2xl shadow-2xl border border-slate-200 py-2 z-50 animate-in fade-in slide-in-from-top-2">
+                  <div className="grid grid-cols-2 gap-2 px-3 pb-2 border-b text-sm font-semibold text-teal-800">
+                    <button className="min-h-[44px] rounded-xl bg-teal-50 hover:bg-teal-100"
+                      onClick={() => { setShowDropdown(false); onGoToDashboard(); }}>Trang chủ</button>
+                    <button className="min-h-[44px] rounded-xl bg-teal-50 hover:bg-teal-100"
+                      onClick={() => { setShowDropdown(false); onOpenGroups(); }}>Nhóm đã gom</button>
+                  </div>
                   <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
                       Danh sách thí nghiệm ({dataLoadState === 'ready' ? experiments.length : '…'})
@@ -283,15 +302,15 @@ export const Navbar = ({
                   </div>
                   <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
                     {experiments.length > 0 ? (
-                      experiments.map((exp) => (
-                        <div
+                      sortExperimentsStable(experiments).map((exp) => (
+                        <button type="button"
                           key={exp.id}
                           onClick={() => {
                             setActiveExperimentId(exp.id);
                             onSelectExperiment?.(exp.id);
                             setShowDropdown(false);
                           }}
-                          className={`px-3.5 py-2.5 hover:bg-teal-50 cursor-pointer flex items-center justify-between transition-colors ${
+                          className={`w-full text-left px-3.5 py-2.5 hover:bg-teal-50 cursor-pointer flex items-center justify-between transition-colors ${
                             exp.id === activeExperimentId ? 'bg-teal-50/70 font-semibold text-slate-900' : ''
                           }`}
                         >
@@ -305,7 +324,7 @@ export const Navbar = ({
                             <div className="text-xs truncate text-slate-700 mt-1">{exp.title}</div>
                           </div>
                           <div className="flex-shrink-0">{getStatusBadge(exp.status)}</div>
-                        </div>
+                        </button>
                       ))
                     ) : (
                       <div className="py-6 px-4 text-center text-xs text-slate-500">

@@ -245,7 +245,7 @@ export function TemplateRunModal({ onRunsCreated }) {
         baseCode: baseCode.trim() || 'SYN',
         baseTitle: baseTitle.trim(),
         projectName: projectName.trim(),
-        seriesId: selectedSeriesId || '',
+        seriesId: selectedSeriesId || (variantMode || seriesName.trim() ? 'SER-' + crypto.randomUUID() : ''),
         seriesName: seriesName.trim(),
         conditionLabel: conditionLabel.trim(),
         variantMode,
@@ -566,10 +566,7 @@ export function TemplateRunModal({ onRunsCreated }) {
                     value={seriesName}
                     onChange={(e) => {
                       setSeriesName(e.target.value);
-                      const matched = existingSeriesList.find(
-                        (s) => s.seriesName.toLowerCase() === e.target.value.trim().toLowerCase()
-                      );
-                      setSelectedSeriesId(matched ? matched.seriesId : '');
+                      setSelectedSeriesId('');
                     }}
                     placeholder="VD: Tối ưu bước đóng vòng bước 2"
                     className="flex-1 bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs min-h-[44px]"
@@ -580,6 +577,7 @@ export function TemplateRunModal({ onRunsCreated }) {
                       onChange={(e) => {
                         const sid = e.target.value;
                         setSelectedSeriesId(sid);
+                        if (!sid) setSeriesName('');
                         const found = existingSeriesList.find((s) => s.seriesId === sid);
                         if (found) {
                           setSeriesName(found.seriesName);

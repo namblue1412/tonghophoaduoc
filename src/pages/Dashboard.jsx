@@ -37,7 +37,7 @@ import { ExperimentSyncBadge } from '../components/ExperimentSyncBadge.jsx';
 import { SampleRegistryPanel } from '../components/SampleRegistryPanel.jsx';
 import { RunComparisonPanel } from '../components/RunComparisonPanel.jsx';
 
-export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) => {
+export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison, dashboardTarget }) => {
   const {
     experiments,
     dataLoadState,
@@ -62,6 +62,12 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) =>
   const { isIPhone, isIPad, isMac, deviceLabel } = useDevice();
 
   const [dashboardTab, setDashboardTab] = useState('projects'); // 'projects' | 'samples' | 'compare'
+  useEffect(() => {
+    if (!dashboardTarget) return;
+    setDashboardTab(dashboardTarget.tab);
+    if (dashboardTarget.tab === 'projects') setStatusFilter('all');
+    else document.getElementById('tab-dashboard-groups')?.scrollIntoView({block:'center'});
+  }, [dashboardTarget]);
   const [compareSeriesId, setCompareSeriesId] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -299,7 +305,7 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) =>
         role="tablist"
         aria-label="Không gian làm việc Sổ tay Hóa Dược"
         onKeyDown={(e) => {
-          const order = ['projects', 'samples', 'compare', 'scheme'];
+          const order = ['projects', 'groups', 'samples', 'scheme', 'compare'];
           const idx = order.indexOf(dashboardTab);
           if (e.key === 'ArrowRight') {
             e.preventDefault();
@@ -323,6 +329,8 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) =>
             icon: FlaskConical
           },
           {
+            id: 'groups', label: 'Nhóm đã gom', icon: Columns3
+          }, {
             id: 'samples',
             label: 'Sổ mẫu & Quét QR',
             badge: allUserSamples.length,
@@ -372,6 +380,9 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) =>
         })}
       </div>
 
+      {dashboardTab === 'groups' && (
+        <ResearchGroups experiments={experiments} loadState={dataLoadState} open={onSelectExperiment} compare={compare} />
+      )}
       {dashboardTab === 'samples' && (
         <div role="tabpanel" id="panel-dashboard-samples" aria-labelledby="tab-dashboard-samples">
           <SampleRegistryPanel mode="global" onOpenExperiment={onSelectExperiment} />
@@ -978,3 +989,42 @@ export const Dashboard = ({ onSelectExperiment, onOpenNewModal, comparison }) =>
     </div>
   );
 };
+
+
+function ResearchGroups({ experiments, loadState, open, compare }) {
+  const groups = new Map();
+  for (const exp of sortExperimentsStable(experiments)) {
+    if (!exp.seriesId && !exp.projectName && !exp.projectId) continue;
+    const key = exp.seriesId ? 'series-' + exp.seriesId : 'project-' + (exp.projectId || exp.projectName);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(exp);
+  }
+  if (!groups.size) {
+    const message = loadState === 'ready'
+      ? 'Chọn các phản ứng ở Dự án & Trực bàn rồi bấm Gom dự án / loạt.'
+      : loadState === 'error' ? 'Chưa tải được nhóm. Hãy thử đồng bộ lại.' : 'Đang tải nhóm…';
+    return <p role="status" className="p-4">{message}</p>;
+  }
+  return <div role="tabpanel" id="panel-dashboard-groups" className="grid gap-4">
+    {[...groups].map(([key, items]) => {
+      const first = items[0];
+      const projects = [...new Set(items.map(e => e.projectName).filter(Boolean))];
+      return <section key={key} className="bg-white border rounded-2xl p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div>
+            <p className="text-xs text-slate-500">{[...projects, items.length + ' mẻ'].join(' · ')}</p>
+            <h3 className="font-bold text-slate-900">{first.seriesName || (first.seriesId ? 'Loạt chưa đặt tên' : 'Chưa chia loạt')}</h3>
+          </div>
+          <button className="min-h-[44px] rounded-xl bg-teal-700 text-white px-4 text-sm"
+            onClick={() => compare(items.map(e => e.id))}>So sánh nhóm</button>
+        </div>
+        {items.map(e => <button key={e.id} onClick={() => open(e.id)}
+          className="w-full flex items-center gap-3 border-t min-h-[48px] py-2 text-left text-sm hover:bg-teal-50">
+          <strong className="font-mono text-teal-800">{e.code}</strong>
+          <span>{e.conditionLabel || e.title}</span>
+          {e.archived && <span className="ml-auto text-slate-500">Đã lưu trữ</span>}
+        </button>)}
+      </section>;
+    })}
+  </div>;
+}
