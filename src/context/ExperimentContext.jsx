@@ -1,3 +1,4 @@
+import {useLabWorkspace} from '../hooks/useLabWorkspace.js';
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import {
@@ -23,16 +24,13 @@ import {
   buildBulkTimerPatchForExperiment,
   canArchiveExperiment,
   createCheckpoint,
-  emptyTodayPlanState,
   formatLocalDateKey,
   offsetLocalDateKey,
   previewBulkTimerOperation,
-  readTodayPlanState,
   removeIdsFromDateInPlan,
   reorderManualExperimentIds,
   scheduleIdsForDateInPlan,
   syncCheckpointsWithTimer,
-  writeTodayPlanState
 } from '../domain/labWorkbench.js';
 import {
   buildExperimentsFromTemplate,
@@ -60,9 +58,7 @@ import {
   computeSampleConsumptionLedger,
   createChemicalLibraryEntry,
   previewMergeChemicalEntries,
-  readChemicalLibrary,
   registerSynthesizedProductToLibrary,
-  writeChemicalLibrary
 } from '../domain/chemicalLibrary.js';
 import {
   buildSharedTlcPlate,
@@ -84,9 +80,9 @@ export const ExperimentProvider = ({ children }) => {
   const [cloudReconciled, setCloudReconciled] = useState(false);
   const [cloudReconciledAt, setCloudReconciledAt] = useState(null);
   const [protocolTemplates, setProtocolTemplates] = useState([]);
-  const [todayPlanState, setTodayPlanState] = useState(emptyTodayPlanState);
+  const workspace = useLabWorkspace(currentUser?.uid);
+  const {plan:todayPlanState, library:chemicalLibrary, changeLibrary:setChemicalLibrary, changePlan:persistTodayPlan} = workspace;
   const [todayDateKey, setTodayDateKey] = useState(() => formatLocalDateKey());
-  const [chemicalLibrary, setChemicalLibrary] = useState([]);
   const [groupingUndoHistory, setGroupingUndoHistory] = useState([]);
   const [conflictTargetId, setConflictTargetId] = useState(null);
   const [templateModalSource, setTemplateModalSource] = useState(null);
@@ -151,15 +147,11 @@ export const ExperimentProvider = ({ children }) => {
 
     if (!currentUser?.uid) {
       setProtocolTemplates([]);
-      setTodayPlanState(emptyTodayPlanState());
-      setChemicalLibrary([]);
       setGroupingUndoHistory([]);
       return;
     }
 
     setProtocolTemplates(readProtocolTemplates(currentUser.uid));
-    setTodayPlanState(readTodayPlanState(currentUser.uid));
-    setChemicalLibrary(readChemicalLibrary(currentUser.uid));
     setGroupingUndoHistory(readGroupingUndoHistory(currentUser.uid));
     setTodayDateKey(formatLocalDateKey());
 
@@ -973,17 +965,6 @@ export const ExperimentProvider = ({ children }) => {
     };
   }, []);
 
-  const persistTodayPlan = useCallback(
-    (updater) => {
-      if (!currentUser?.uid) return;
-      setTodayPlanState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        return writeTodayPlanState(currentUser.uid, next);
-      });
-    },
-    [currentUser?.uid]
-  );
-
   const addExperimentsToToday = useCallback(
     (ids = []) => {
       const list = asArray(ids).filter(Boolean);
@@ -1196,14 +1177,14 @@ export const ExperimentProvider = ({ children }) => {
     setChemicalLibrary((prev) => {
       const exists = prev.some((c) => c.id === built.id);
       const next = exists ? prev.map((c) => (c.id === built.id ? built : c)) : [built, ...prev];
-      return writeChemicalLibrary(currentUser.uid, next);
+      return next;
     });
     return built;
   };
 
   const deleteChemicalFromLibrary = (chemId) => {
     if (!currentUser?.uid) return;
-    setChemicalLibrary((prev) => writeChemicalLibrary(currentUser.uid, prev.filter((c) => c.id !== chemId)));
+    setChemicalLibrary((prev) => prev.filter((c) => c.id !== chemId));
   };
 
   const mergeChemicalsInLibrary = (primaryId, secondaryId) => {
@@ -1212,12 +1193,7 @@ export const ExperimentProvider = ({ children }) => {
     const secondary = chemicalLibrary.find((c) => c.id === secondaryId);
     const preview = previewMergeChemicalEntries(primary, secondary);
     setChemicalLibrary((prev) =>
-      writeChemicalLibrary(
-        currentUser.uid,
-        prev
-          .filter((c) => c.id !== secondaryId)
-          .map((c) => (c.id === primaryId ? preview.merged : c))
-      )
+      prev.filter(c=>c.id!==secondaryId).map(c=>c.id===primaryId ? preview.merged : c)
     );
     return preview.merged;
   };
@@ -1233,7 +1209,7 @@ export const ExperimentProvider = ({ children }) => {
       customName,
       aliases
     });
-    setChemicalLibrary((prev) => writeChemicalLibrary(currentUser.uid, [entry, ...prev]));
+    setChemicalLibrary((prev) => [entry, ...prev]);
     return entry;
   };
 
@@ -1802,6 +1778,7 @@ export const ExperimentProvider = ({ children }) => {
         openTemplateBuilder,
         closeTemplateBuilder: () => setTemplateModalSource(null),
         // MedChem ELN 3.0 Today Plan, Archive & Bulk Actions
+        workspace,
         todayPlanState,
         todayDateKey,
         addExperimentsToToday,

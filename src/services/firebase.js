@@ -543,3 +543,28 @@ export async function prepareTlcDownloadImages(images) {
   }
   return localImages;
 }
+
+// Separate from experiments and account profiles. A failed conditional PUT must reread first.
+export async function workspaceRequest(uid,envelope,etag) {
+  if (identity.current()?.uid!==uid || /[.#$\[\]\/]/.test(uid)) throw Error('Invalid session');
+  const path='lab_workspaces/'+uid;
+  if (envelope) {
+    if (!etag) throw Error('Missing ETag');
+    const res=await restPut(path,envelope,12000,{'If-Match':etag});
+    if (res.status===412) return false;
+    if (!res.ok) throw Error('Workspace write '+res.status);
+    return true;
+  }
+  const res=await fetch(await buildRestUrl(path),{
+    cache:'no-store',credentials:'omit',headers:{'X-Firebase-ETag':'true'},
+    signal:AbortSignal.timeout(12000)
+  });
+  if (!res.ok) throw Error('Workspace read '+res.status);
+  return {etag:res.headers.get('etag'),value:await res.json()};
+}
+
+// Listen only to the small version marker, not to the whole encrypted library.
+export function watchWorkspace(uid,onChange,onError) {
+  if (!database || identity.current()?.uid!==uid || /[.#$\[\]\/]/.test(uid)) return ()=>{};
+  return onValue(ref(database,'lab_workspaces/'+uid+'/iv'),snapshot=>onChange(snapshot.val()),onError);
+}

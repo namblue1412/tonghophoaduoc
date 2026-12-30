@@ -17,6 +17,7 @@ import { PlusCircle, X, FlaskConical, Beaker } from 'lucide-react';
 
 function AppContent() {
   const {
+    workspace,
     experiments,
     activeExperiment,
     activeExperimentId,
@@ -152,6 +153,23 @@ function AppContent() {
 
       {/* Main Content Area */}
       <main className="flex-1 pb-16">
+        {workspace.status && <div className="no-print mx-auto max-w-screen-xl px-4 py-1 text-sm text-slate-700" role="status">
+          <span>Thư viện & Hôm nay · {workspace.status}</span>
+          {!workspace.conflicts.length && <button className="ml-3 min-h-[44px] font-semibold text-teal-800" onClick={()=>workspace.sync()}>Đồng bộ ngay</button>}
+          {workspace.conflicts.length>0 && <div className="bg-white rounded-xl border p-3">
+            {workspace.conflicts.map(c=>{
+              const [type,id,exp]=JSON.parse(c.key);
+              const show=v=>v==null?'Đã xóa':type==='chemical'?JSON.stringify(v):type==='day'?(v==='byDate'?'Có trong kế hoạch':'Đã bỏ'):String(v);
+              return <div key={c.key} className="break-words mb-2">
+                <strong>{type==='day'?id+' · '+(experiments.find(e=>e.id===exp)?.code || exp):id}</strong>
+                <p>Máy này · {show(c.local)}</p><p>Cloud · {show(c.cloud)}</p>
+              </div>;
+            })}
+            <p>Chỉ áp dụng cho các mục xung đột ở trên.</p>
+            <button className="min-h-[44px] px-3 text-teal-800 font-bold" onClick={()=>workspace.sync('cloud')}>Lấy bản cloud</button>
+            <button className="min-h-[44px] px-3 text-teal-800 font-bold" onClick={()=>workspace.sync('local')}>Dùng bản máy này</button>
+          </div>}
+        </div>}
         <ErrorBoundary onReset={() => setCurrentView('dashboard')}>
           {currentView === 'dashboard' || !activeExperiment ? (
             <Dashboard key={currentUser?.uid} comparison={comparison}

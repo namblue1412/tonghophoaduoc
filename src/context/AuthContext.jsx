@@ -1,3 +1,4 @@
+import { rememberWorkspaceKey, forgetWorkspaceKey } from '../services/workspaceKey.js';
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import {
   isAuthAvailable,
@@ -84,6 +85,7 @@ export const AuthProvider = ({ children }) => {
 
     if (isAuthAvailable()) {
       const user = await firebaseSignUp(cleanEmail, password, cleanName, cleanStudentId);
+      if (!isDemoBackend) await rememberWorkspaceKey(user.uid,password);
       const studentProfile = {
         uid: user.uid,
         email: user.email,
@@ -132,6 +134,7 @@ export const AuthProvider = ({ children }) => {
         isLocal: true
       };
 
+      await rememberWorkspaceKey(sessionProfile.uid,password);
       setBackendSessionUser(sessionProfile);
       setCurrentUser(sessionProfile);
       localStorage.setItem('medchem_current_user', JSON.stringify(sessionProfile));
@@ -151,6 +154,7 @@ export const AuthProvider = ({ children }) => {
 
     if (isAuthAvailable()) {
       const user = await firebaseSignIn(cleanIdentifier, password);
+      if (!isDemoBackend) await rememberWorkspaceKey(user.uid,password);
       const studentProfile = {
         uid: user.uid,
         email: user.email,
@@ -188,6 +192,7 @@ export const AuthProvider = ({ children }) => {
         isLocal: true
       };
 
+      await rememberWorkspaceKey(sessionProfile.uid,password);
       setBackendSessionUser(sessionProfile);
       setCurrentUser(sessionProfile);
       localStorage.setItem('medchem_current_user', JSON.stringify(sessionProfile));
@@ -200,6 +205,7 @@ export const AuthProvider = ({ children }) => {
     if (isAuthAvailable()) {
       await firebaseSignOut();
     }
+    await forgetWorkspaceKey(currentUser?.uid);
     localStorage.removeItem('medchem_current_user');
     setBackendSessionUser(null);
     setCurrentUser(null);

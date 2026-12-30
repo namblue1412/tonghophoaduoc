@@ -348,3 +348,8 @@ export const findLabAccount = async () => null;
 export const syncNowCloudData = async () => { await retryDemoDrafts(); refreshDemoData(); };
 
 export const prepareTlcDownloadImages = async (images) => images;
+
+export async function workspaceRequest() {
+  throw Error('Cloud disabled in demo');
+}
+export const watchWorkspace = () => () => {};
