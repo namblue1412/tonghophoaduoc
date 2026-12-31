@@ -111,7 +111,7 @@ export const ExperimentDetail = ({
   const {
     addExperimentsToToday, openReactionMatrixModal, openScaleModal, archiveExperiments, unarchiveExperiments,
     activeExperiment,
-    updateExperiment,
+    updateExperiment: saveRecord, syncNow,
     duplicateExperiment,
     restoreExperiment,
     permanentlyDeleteExperiment,
@@ -278,6 +278,17 @@ export const ExperimentDetail = ({
     );
   }
 
+  if (activeExperiment._summaryOnly) {
+    return <div role="status" className="p-6 text-center">
+      Đang tải hồ sơ đầy đủ và ảnh TLC của {activeExperiment.code}…
+      <button onClick={syncNow} className="m-2 p-3 text-teal-800">Thử đồng bộ lại</button>
+      <button onClick={onBackToDashboard} className="p-3">Trang chủ</button>
+    </div>;
+  }
+
+  const updateExperiment = (recordId, fields, options) =>
+    saveRecord(recordId, fields, {formBase:activeExperiment, ...options});
+
   // Handlers for updating each section
   const handleMetaChange = (field, value) => {
     return updateExperiment(activeExperiment.id, { [field]: value });
@@ -320,10 +331,10 @@ export const ExperimentDetail = ({
     });
   };
 
-  const handleTlcChange = (newTlcList) => {
+  const handleTlcChange = (newTlcList, options) => {
     return updateExperiment(activeExperiment.id, {
       tlcTimeline: newTlcList
-    });
+    }, options);
   };
 
   const handleWorkupChange = (newWorkupData) => {
@@ -534,12 +545,6 @@ export const ExperimentDetail = ({
               <span>Xóa vĩnh viễn</span>
             </button>
           </div>
-        </div>
-      )}
-
-      {activeExperiment._summaryOnly && (
-        <div role="status" className="bg-teal-50 border border-teal-200 text-teal-900 rounded-2xl px-4 py-3 text-xs sm:text-sm font-semibold no-print">
-          Đang tải hồ sơ đầy đủ và hình ảnh TLC của phản ứng <strong>{activeExperiment.code}</strong> từ đám mây…
         </div>
       )}
 

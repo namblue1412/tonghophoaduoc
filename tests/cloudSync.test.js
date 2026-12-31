@@ -357,7 +357,7 @@ test('single-device typing and backspacing across tables never false-conflicts u
   state = noImgState;
 
   const emptyTlcState = deriveExperiment({ ...state, tlcTimeline: [], revision: (state.revision || 0) + 1 });
-  const resEmptyTlc = await sync.save(emptyTlcState, { base: state, patch: changedFields(state, emptyTlcState) });
+  const resEmptyTlc = await sync.save(emptyTlcState, { allowedDeletes: ['p1'], base: state, patch: changedFields(state, emptyTlcState) });
   assert.equal(resEmptyTlc.success, true);
 
   assert.equal(pending.size, 0);
@@ -404,4 +404,62 @@ test('same tab clientId never triggers a self-conflict while a different device 
   const phoneSameField = await phoneTab.save({ ...v0, title: 'Phone conflicting title' }, { base: v0, patch: { title: 'Phone conflicting title' } });
   assert.equal(phoneSameField.success, false);
   assert.equal(pendingB.size, 1);
+});
+
+test('summary and unconfirmed TLC removal never enter the write queue', async () => {
+  const h = harness();
+  const {data: base} = await h.sync.save({...experiment(), tlcTimeline:[{id:'old'}]});
+  for (const fields of [{_summaryOnly:true}, {_cachedTlcCount:1}, {tlcTimeline:[]}]) {
+    assert.equal((await h.sync.save({...base,...fields}, {base})).success, false);
+  }
+  assert.equal(h.pending.size, 0);
+  assert.equal(h.records.get('QA').tlcTimeline.length, 1);
+});
+
+test('parallel TLC additions survive stale deletion and conflicting edits', async () => {
+  const h = harness();
+  const {data:base} = await h.sync.save({...experiment(),tlcTimeline:[{id:'old'}]});
+  const save = (tlcTimeline, allowedDeletes) => h.sync.save({...base,tlcTimeline}, {base,allowedDeletes});
+  await save([...base.tlcTimeline,{id:'a',images:{uv254:'photo'}}]);
+  const both = await save([...base.tlcTimeline,{id:'b'}]);
+  assert.deepEqual(both.data.tlcTimeline.map(p=>p.id), ['old','a','b']);
+  assert.equal((await save([{id:'old',notes:'remote'}])).success,true);
+  assert.equal((await save([{id:'old',notes:'local'}])).success,false);
+  await h.sync.resolve(await h.sync.conflict('QA'),'local');
+  const latest = h.records.get('QA');
+  assert.equal(latest.tlcTimeline[0].notes,'local');
+  assert.equal(latest.tlcTimeline[1].images.uv254,'photo');
+  assert.equal((await save([],['old'])).success,false);
+  assert.equal(h.records.get('QA').tlcTimeline.length,3);
+});
+
+test('stale forms cannot replace changed nested lists', async () => {
+  const {rebaseForm} = await import('../src/domain/protectRecords.js');
+  for (const key of ['stoichiometry','samples','reportProducts','checkpoints','intervals','fractionGroups','fractionTlcPlates','workupSteps']) {
+    const base = {section:{[key]:[{id:'1'}]}};
+    assert.throws(()=>rebaseForm(base,{section:{[key]:[{id:'2'}]}},{section:{[key]:[]}}), /Xung đột/);
+  }
+});
+
+test('offline TLC replay preserves a second device photo and both plates', async () => {
+  const h = harness();
+  const {data:base} = await h.sync.save(experiment());
+  h.offline();
+  await h.sync.save({...base,tlcTimeline:[{id:'local',minute:30}]},{base});
+  h.records.set('QA',{...base,tlcTimeline:[{id:'remote',minute:10,images:{uv365:'photo'}}]});
+  h.online();
+  await h.sync.retry();
+  const plates = h.records.get('QA').tlcTimeline;
+  assert.deepEqual(plates.map(p=>p.id), ['remote','local']);
+  assert.equal(plates[0].images.uv365,'photo');
+  assert.equal(h.pending.size,0);
+});
+
+test('debounce never collapses parallel TLC appends from the same tab', async () => {
+  const {driver,drafts} = harness();
+  const sync = createCloudSync({driver,drafts,getUser:()=>({uid:'user-a',email:'a@qa.invalid'}),online:()=>true,clientId:'tab',saveDebounceMs:5});
+  const {data:base} = await sync.save(experiment());
+  const results = await Promise.all(['a','b'].map(id=>sync.save({...base,tlcTimeline:[{id}]},{base})));
+  assert.ok(results.every(r=>r.success));
+  assert.deepEqual((await driver.read('QA')).tlcTimeline.map(p=>p.id),['a','b']);
 });

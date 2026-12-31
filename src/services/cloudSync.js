@@ -1,3 +1,4 @@
+import { mergePlates, requireFullRecord, protectCollections } from '../domain/protectRecords.js';
 import { changedFields, deriveExperiment, mergePatch, asArray, canonicalValue, canonicalString, canonicalEqual } from '../domain/experiment.js';
 
 const clean = (value) =>
@@ -104,7 +105,23 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
       for (const d of pending.filter((d) => d.creatorId === entry.uid).sort((a, b) => a.sequence - b.sequence)) {
         const server = cloud.find((e) => e.id === d.experimentId);
         if (server?._deleted) continue;
-        map.set(d.experimentId, { ...d.experiment, ...(server?.inTrash && d.kind !== 'restore' ? { inTrash: true, trashedAt: server.trashedAt } : {}), demoPending: true, demoConflict: d.conflict || '' });
+        const previous = map.get(d.experimentId);
+        let preview = d.experiment;
+        let conflict = d.conflict;
+        if (previous && d.base) {
+          const patch = {...d.patch};
+          try {
+            if ('tlcTimeline' in patch) {
+              patch.tlcTimeline = mergePlates(d.base.tlcTimeline, previous.tlcTimeline, patch.tlcTimeline, d.allowedDeletes);
+            }
+          } catch (error) {
+            // Keep the server plates visible. The conflicting edit remains in IndexedDB.
+            delete patch.tlcTimeline;
+            conflict = error.message;
+          }
+          preview = deriveExperiment({...mergePatch(previous, patch), revision:d.experiment.revision, updatedAt:d.experiment.updatedAt});
+        }
+        map.set(d.experimentId, { ...preview, ...(server?.inTrash && d.kind !== 'restore' ? { inTrash: true, trashedAt: server.trashedAt } : {}), demoPending: true, demoConflict: conflict || previous?.demoConflict || '' });
       }
       const legacyOwners = [];
       if (currentUser.isLocal && currentUser.displayName?.trim()) for (const item of visible) {
@@ -118,6 +135,8 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     }
   };
   async function commit(draft) {
+    requireFullRecord(draft.experiment);
+    if (draft.base) requireFullRecord(draft.base);
     const user = uid(); if (draft.creatorId !== user.uid) throw new Error('Tài khoản đã đổi.');
     const result = await driver.transaction(draft.experimentId, (raw) => {
       if (!owned(raw, user)) throw new Error('Không có quyền sửa thí nghiệm.');
@@ -134,15 +153,24 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
         draft.base?.lastClientId === clientId &&
         (raw?.clientSwitchCount || 0) === (draft.base?.clientSwitchCount || 0)
       );
-      if (current && !sameClientWriter) {
-        const normBase = draft.base ? normalizeCloudRecord(canonicalValue(draft.base) || draft.base, user) : null;
-        const normExpected = draft.base ? normalizeCloudRecord(canonicalValue(deriveExperiment(mergePatch(normBase || current, draft.patch))) || draft.experiment, user) : null;
-        assertPatchCompatible(normBase, current, draft.patch, normExpected);
+      const patch = {...draft.patch};
+      if (current) {
+        const normBase = normalizeCloudRecord(canonicalValue(draft.base) || draft.base, user);
+        const incoming = patch.tlcTimeline;
+        delete patch.tlcTimeline;
+        if (sameClientWriter) protectCollections(normBase, current, patch);
+        else {
+          const expected = normalizeCloudRecord(canonicalValue(deriveExperiment(mergePatch(normBase, patch))), user);
+          assertPatchCompatible(normBase, current, patch, expected);
+        }
+        if (incoming !== undefined) {
+          patch.tlcTimeline = mergePlates(normBase.tlcTimeline, current.tlcTimeline, incoming, draft.allowedDeletes);
+        }
       }
       const preserveLegacyOwner = Boolean(raw && user?.isLocal && user.legacyOwnerIds?.includes(raw.creatorId));
       return clean({
         ...deriveExperiment({
-          ...(current ? mergePatch(current, draft.patch) : draft.experiment),
+          ...(current ? mergePatch(current, patch) : draft.experiment),
           id: draft.experimentId,
           creatorId: preserveLegacyOwner ? raw.creatorId : user.uid,
           creatorEmail: preserveLegacyOwner ? (raw.creatorEmail || user.email) : user.email,
@@ -181,6 +209,12 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
             queue[0].draft.base &&
             queue[0].draft.creatorId === batch[0].draft.creatorId
           ) {
+            // Only coalesce consecutive edits. Independent stale snapshots need separate transactions.
+            const previous = batch.at(-1).draft.experiment;
+            const next = queue[0].draft;
+            if ('tlcTimeline' in next.patch || 'tlcTimeline' in batch[0].draft.patch) break;
+            try { protectCollections(next.base, previous, next.patch); }
+            catch { break; }
             batch.push(queue.shift());
           }
         }
@@ -189,7 +223,7 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
         if (batch.length > 1) {
           const combinedPatch = batch.reduce((acc, item) => mergePatch(acc, item.draft.patch), {});
           const latest = batch.at(-1).draft;
-          effectiveDraft = { ...latest, base: batch[0].draft.base, patch: combinedPatch };
+          effectiveDraft = { ...latest, base: batch[0].draft.base, patch: combinedPatch, allowedDeletes: batch.flatMap(item=>item.draft.allowedDeletes || []) };
           await drafts.put(effectiveDraft);
           for (let i = 0; i < batch.length - 1; i++) {
             await drafts.delete(batch[i].draft.id);
@@ -251,10 +285,16 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
     try {
       const user = uid();
       if (experiment.creatorId !== user.uid || (options.user && options.user.uid !== user.uid)) throw new Error('Không có quyền ghi thí nghiệm.');
+      requireFullRecord(experiment);
+      if (options.base) requireFullRecord(options.base);
       const base = options.base ? clean(options.base) : null;
       const patch = clean(options.patch || (base ? changedFields(base, experiment) : {}) || {});
       for (const key of ['revision', 'updatedAt', 'auditTrail', 'creatorId', 'creatorEmail', 'lastMutationId', 'lastClientId', 'clientSwitchCount']) delete patch[key];
-      draft = { id: crypto.randomUUID(), experimentId: experiment.id, creatorId: user.uid, experiment: clean(deriveExperiment(experiment)), base, patch, kind: options.kind || 'edit', sequence: Date.now() * 1000 + sequence++ % 1000 };
+      const allowedDeletes = options.allowedDeletes || [];
+      if (base && 'tlcTimeline' in patch) {
+        mergePlates(base.tlcTimeline, base.tlcTimeline, patch.tlcTimeline, allowedDeletes);
+      }
+      draft = { allowedDeletes, id: crypto.randomUUID(), experimentId: experiment.id, creatorId: user.uid, experiment: clean(deriveExperiment(experiment)), base, patch, kind: options.kind || 'edit', sequence: Date.now() * 1000 + sequence++ % 1000 };
       await drafts.put(draft);
       draftSaved = true;
       if (!online()) { await notify(); return { success: true, pending: true, mode: 'firebase-pending', data: draft.experiment }; }
@@ -331,9 +371,20 @@ export function createCloudSync({ driver, drafts, getUser, online = () => naviga
         if (!owned(raw, user) || !raw || raw._deleted || raw.inTrash) throw new Error('Không ghi đè bản đã xóa hoặc không thuộc tài khoản.');
         if (canonicalString(raw) !== snapshot.fingerprint) throw new Error('Cloud đã thay đổi; chọn lại sau khi xem bản mới.');
         const preserveLegacyOwner = Boolean(raw && user?.isLocal && user.legacyOwnerIds?.includes(raw.creatorId));
+        const current = normalizeCloudRecord(raw, user);
+        const patch = own.reduce((acc, d) => mergePatch(acc, d.patch), {});
+        const base = own[0].base;
+        requireFullRecord(base);
+        const incoming = patch.tlcTimeline;
+        delete patch.tlcTimeline;
+        protectCollections(base, current, patch);
+        if (incoming !== undefined) {
+          patch.tlcTimeline = mergePlates(base.tlcTimeline, current.tlcTimeline, incoming,
+            own.flatMap(d => d.allowedDeletes || []), true);
+        }
         return clean({
           ...deriveExperiment({
-            ...snapshot.local,
+            ...mergePatch(current, patch),
             id: raw.id,
             creatorId: preserveLegacyOwner ? raw.creatorId : user.uid,
             creatorEmail: preserveLegacyOwner ? (raw.creatorEmail || user.email) : user.email,

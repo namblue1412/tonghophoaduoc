@@ -1,3 +1,4 @@
+import { requireFullRecord, rebaseForm } from '../domain/protectRecords.js';
 import {useLabWorkspace} from '../hooks/useLabWorkspace.js';
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useAuth } from './AuthContext';
@@ -277,7 +278,9 @@ export const ExperimentProvider = ({ children }) => {
     if (existing && !existing._summaryOnly) return existing;
     try {
       const fullRecord = await readExperimentById(id);
-      if (!fullRecord) return existing || null;
+      const latest = allExperimentsRef.current.find(e => e.id === id);
+      if (!latest || latest.creatorId !== currentUser.uid || !latest._summaryOnly) return latest;
+      if (!fullRecord || fullRecord.creatorId !== latest.creatorId || (fullRecord.revision || 0) < (latest.revision || 0)) return latest;
       const nextList = allExperimentsRef.current.map((item) => (item.id === id ? fullRecord : item));
       allExperimentsRef.current = nextList;
       setAllExperiments(nextList);
@@ -329,7 +332,7 @@ export const ExperimentProvider = ({ children }) => {
   }, [currentUser?.uid]);
 
   // Save/Update experiment continuously on user interaction directly to Firebase Cloud
-  const updateExperiment = async (id, updatedFields) => {
+  const updateExperiment = async (id, updatedFields, {formBase, allowedDeletes = []} = {}) => {
     if (!id) return;
     const hasFieldUpdates = updatedFields && Object.keys(updatedFields).length > 0;
     if (!hasFieldUpdates) {
@@ -340,19 +343,19 @@ export const ExperimentProvider = ({ children }) => {
 
     const baseList = allExperimentsRef.current.length > 0 ? allExperimentsRef.current : allExperiments;
     let target = baseList.find((e) => e.id === id);
-    if (!target) {
-      endSave(id);
-      return;
-    }
-
-    if (target._summaryOnly) {
-      const hydrated = await hydrateFullExperiment(id);
-      if (!hydrated || hydrated._summaryOnly) {
-        endSave(id);
-        setSyncError('Đang tải hồ sơ đầy đủ từ đám mây, vui lòng thử lại sau giây lát.');
-        return { success: false };
+    try {
+      requireFullRecord(target);
+      if (formBase) {
+        const changes = rebaseForm(formBase, target, updatedFields, allowedDeletes);
+        const rebased = mergePatch(target, changes);
+        updatedFields = Object.fromEntries(Object.keys(changes).map(key => [key, rebased[key]]));
+      } else if ('tlcTimeline' in updatedFields) {
+        rebaseForm(target, target, updatedFields, allowedDeletes);
       }
-      target = hydrated;
+    } catch (error) {
+      endSave(id);
+      setSyncError(error.message);
+      return {success:false, error};
     }
 
     if (target.creatorId !== currentUser?.uid || target.inTrash) {
@@ -388,7 +391,7 @@ export const ExperimentProvider = ({ children }) => {
     setAllExperiments(nextList);
 
     try {
-      const result = requireSuccess(await saveExperimentData(merged, { base: target, patch, user: currentUser }));
+      const result = requireSuccess(await saveExperimentData(merged, { base: target, patch, user: currentUser, allowedDeletes }));
       failedSaveIdsRef.current.delete(id);
       if (currentUser?.uid && !nextList.some((item) => item?._summaryOnly)) {
         writeAccountSummaryCache(currentUser.uid, allExperimentsRef.current);
@@ -666,7 +669,8 @@ export const ExperimentProvider = ({ children }) => {
 
     const baseList = allExperimentsRef.current.length > 0 ? allExperimentsRef.current : allExperiments;
     const target = baseList.find((e) => e.id === id);
-    if (!target) {
+    if (!target || target._summaryOnly) {
+      if (target) setSyncError("Hãy chờ tải đầy đủ hồ sơ trước khi chỉnh sửa.");
       endSave(id);
       return;
     }
@@ -705,7 +709,8 @@ export const ExperimentProvider = ({ children }) => {
 
     const baseList = allExperimentsRef.current.length > 0 ? allExperimentsRef.current : allExperiments;
     const target = baseList.find((e) => e.id === id);
-    if (!target) {
+    if (!target || target._summaryOnly) {
+      if (target) setSyncError("Hãy chờ tải đầy đủ hồ sơ trước khi chỉnh sửa.");
       endSave(id);
       return;
     }
@@ -1346,7 +1351,7 @@ export const ExperimentProvider = ({ children }) => {
     for (const item of patches) {
       const target = allExperimentsRef.current.find((e) => e.id === item.experimentId);
       if (!target || target.inTrash || target.creatorId !== currentUser?.uid) continue;
-      results.push(await updateExperiment(item.experimentId, item.patch));
+      results.push(await updateExperiment(item.experimentId, item.patch, {allowedDeletes:[sharedTlcId]}));
     }
     return results;
   };
@@ -1642,6 +1647,10 @@ export const ExperimentProvider = ({ children }) => {
 
   // Export all user's data to JSON
   const exportAllToJson = () => {
+    if (!cloudReconciled || dataLoadState !== 'ready' || userExperiments.some(e=>e._summaryOnly)) {
+      alert('Chưa tải đủ thí nghiệm và ảnh. Hãy đồng bộ xong trước khi xuất JSON.');
+      return;
+    }
     if (userExperiments.length === 0) {
       alert('Chưa có dữ liệu thí nghiệm để xuất tệp JSON.');
       return;

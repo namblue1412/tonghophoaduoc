@@ -1,3 +1,4 @@
+import { canonicalEqual } from '../domain/experiment.js';
 import { prepareTlcDownloadImages } from '../services/firebase';
 import { useDialogKeys } from '../hooks/useDialogKeys.js';
 import { formatDecimal } from '../domain/display.js';
@@ -178,7 +179,9 @@ export const TLCTracker = ({
   };
 
   // Open Edit Modal for an existing TLC plate (preserves original timestamp unless user actively edits it)
+  const editSource = useRef(null);
   const handleOpenEditModal = (plate) => {
+    editSource.current = plate;
     modalSessionRef.current += 1;
     setModalSessionKey((k) => k + 1);
     savingRef.current = false;
@@ -313,6 +316,10 @@ export const TLCTracker = ({
     }
 
     const targetEditingId = editingPlateId;
+    if (targetEditingId && !canonicalEqual(editSource.current, tlcList.find(p=>p.id===targetEditingId))) {
+      alert('Bản TLC đã thay đổi hoặc bị xóa trên thiết bị khác. Hãy đối chiếu trước khi sửa.');
+      return;
+    }
     const saveSession = modalSessionRef.current;
     savingRef.current = true;
     setUploading(true);
@@ -442,9 +449,10 @@ export const TLCTracker = ({
   }, [modalOpen, lightboxData]);
 
   // Delete TLC plate
-  const handleDeletePlate = (id) => {
+  const handleDeletePlate = async (id) => {
     if (window.confirm('Xóa bản mỏng TLC này?')) {
-      onChange(tlcList.filter((p) => p.id !== id));
+      const result = await onChange(tlcList.filter(p => p.id !== id), {allowedDeletes:[id]});
+      if (!result?.success) alert(result?.error?.message || 'Chưa xóa được bản TLC.');
     }
   };
 
